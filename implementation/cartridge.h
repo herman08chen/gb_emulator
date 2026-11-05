@@ -1,0 +1,43 @@
+#ifndef GB_EMULATOR_CARTRIDGE_H
+#define GB_EMULATOR_CARTRIDGE_H
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace gb {
+
+class cartridge_t {
+  public:
+    using u8 = std::uint8_t;
+    using u16 = std::uint16_t;
+
+    struct header {
+        std::string title;
+        u8 type{};
+        std::size_t rom_size{};
+        std::size_t ram_size{};
+        bool battery{};
+        bool cgb_only{};
+        bool header_checksum_valid{};
+        bool global_checksum_valid{};
+        bool rom_size_valid{};
+    };
+
+    virtual ~cartridge_t() noexcept = default;
+    [[nodiscard]] virtual u8 read(u16 address) const noexcept = 0;
+    virtual void write(u16 address, u8 value) noexcept = 0;
+    [[nodiscard]] virtual const header& metadata() const noexcept = 0;
+    virtual void tick() noexcept {}
+    virtual void load_save(const std::filesystem::path& path);
+    virtual void save(const std::filesystem::path& path) const;
+
+    static std::unique_ptr<cartridge_t> from_file(const std::filesystem::path& path);
+    static std::unique_ptr<cartridge_t> from_bytes(std::vector<u8> rom);
+};
+
+} // namespace gb
+
+#endif
