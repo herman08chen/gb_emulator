@@ -1,0 +1,47 @@
+#ifndef GB_EMULATOR_PPU_H
+#define GB_EMULATOR_PPU_H
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace gb {
+class memory_bus_t;
+
+class ppu_t {
+  public:
+    using u8 = std::uint8_t;
+    using u16 = std::uint16_t;
+    static constexpr unsigned width = 160;
+    static constexpr unsigned height = 144;
+    using framebuffer = std::array<u8, static_cast<std::size_t>(width) * height>;
+
+    explicit ppu_t(memory_bus_t& bus) noexcept;
+    void reset() noexcept;
+    void tick() noexcept;
+    [[nodiscard]] const framebuffer& frame() const noexcept {
+        return frame_;
+    }
+    [[nodiscard]] bool frame_ready() const noexcept {
+        return frame_ready_;
+    }
+    void clear_frame_ready() noexcept {
+        frame_ready_ = false;
+    }
+
+  private:
+    memory_bus_t& bus_;
+    framebuffer frame_{};
+    unsigned dot_{};
+    unsigned mode3_end_{252};
+    u8 window_line_{};
+    bool frame_ready_{};
+    u8 last_stat_signal_{};
+
+    void render_scanline(u8 line) noexcept;
+    void update_stat() noexcept;
+    void request_stat_interrupt() noexcept;
+};
+} // namespace gb
+
+#endif
