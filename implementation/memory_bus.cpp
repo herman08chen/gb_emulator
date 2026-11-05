@@ -72,15 +72,21 @@ memory_bus_t::u8 memory_bus_t::read_io(const u16 address) const noexcept {
             result &= static_cast<u8>((joypad_state_ >> 4) | 0xF0);
         return static_cast<u8>(0xC0 | (select & 0x30) | (result & 0x0F));
     }
+    if (address == 0xFF02)
+        return static_cast<u8>(io_[2] | 0x7E);
     if (address == 0xFF04)
         return io_[4];
+    if (address == 0xFF07)
+        return static_cast<u8>(io_[7] | 0xF8);
     if (address == 0xFF0F)
         return static_cast<u8>(io_[0x0F] | 0xE0);
+    if (address == 0xFF41)
+        return static_cast<u8>(io_[0x41] | 0x80);
     if (address == 0xFF50)
         return static_cast<u8>(io_[0x50] | (boot_enabled ? 0 : 1));
     if (address == 0xFF03 || (address >= 0xFF08 && address <= 0xFF0E) || address == 0xFF15 ||
         address == 0xFF1F || (address >= 0xFF27 && address <= 0xFF2F) ||
-        (address >= 0xFF4C && address <= 0xFF4F)) {
+        ((address >= 0xFF4C && address <= 0xFF7F) && address != 0xFF50)) {
         return 0xFF;
     }
     return io_[address - 0xFF00];
@@ -173,7 +179,7 @@ void memory_bus_t::write_io(const u16 address, const u8 value) noexcept {
     }
     if (address == 0xFF03 || (address >= 0xFF08 && address <= 0xFF0E) || address == 0xFF15 ||
         address == 0xFF1F || (address >= 0xFF27 && address <= 0xFF2F) ||
-        (address >= 0xFF4C && address <= 0xFF4F)) {
+        ((address >= 0xFF4C && address <= 0xFF7F) && address != 0xFF50)) {
         return;
     }
     io_[address - 0xFF00] = value;
@@ -229,8 +235,6 @@ void memory_bus_t::write(const u16 address, const u8 value) noexcept {
     if (address < 0x8000 || (address >= 0xA000 && address < 0xC000)) {
         if (cartridge_)
             cartridge_->write(address, value);
-        else if (address < 0x8000)
-            test_rom_[address] = value;
         return;
     }
     if (address < 0xA000) {
@@ -383,7 +387,10 @@ void memory_bus_t::tick(const unsigned cycles) {
         if (dma_active() && !dma_just_started) {
             if (++dma_phase_ == 4) {
                 dma_phase_ = 0;
-                oam_[dma_index_] = read_unrestricted(static_cast<u16>(dma_source_ + dma_index_));
+                u16 src = static_cast<u16>(dma_source_ + dma_index_);
+                if (src >= 0xE000)
+                    src = static_cast<u16>(src - 0x2000);
+                oam_[dma_index_] = read_unrestricted(src);
                 ++dma_index_;
             }
         }

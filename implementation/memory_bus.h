@@ -59,6 +59,9 @@ class memory_bus_t {
     [[nodiscard]] const cartridge_t* cartridge() const noexcept {
         return cartridge_.get();
     }
+    [[nodiscard]] u8 debug_read_cartridge_ram(const std::size_t offset) const noexcept {
+        return cartridge_ ? cartridge_->debug_read_ram(offset) : 0xFF;
+    }
     [[nodiscard]] bool cgb_only_cartridge() const noexcept {
         return cartridge_ != nullptr && cartridge_->metadata().cgb_only;
     }

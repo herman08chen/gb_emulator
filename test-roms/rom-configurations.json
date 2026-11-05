@@ -1,0 +1,350 @@
+[
+  {
+    "rom": "cgb_sound/cgb_sound.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-cgb-apu"
+  },
+  {
+    "rom": "cgb_sound/rom_singles/01-registers.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-cgb-apu"
+  },
+  {
+    "rom": "cgb_sound/rom_singles/02-len ctr.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-cgb-apu"
+  },
+  {
+    "rom": "cgb_sound/rom_singles/03-trigger.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-cgb-apu"
+  },
+  {
+    "rom": "cgb_sound/rom_singles/04-sweep.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-cgb-apu"
+  },
+  {
+    "rom": "cgb_sound/rom_singles/05-sweep details.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-cgb-apu"
+  },
+  {
+    "rom": "cgb_sound/rom_singles/06-overflow on trigger.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-cgb-apu"
+  },
+  {
+    "rom": "cgb_sound/rom_singles/07-len sweep period sync.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-cgb-apu"
+  },
+  {
+    "rom": "cgb_sound/rom_singles/08-len ctr during power.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-cgb-apu"
+  },
+  {
+    "rom": "cgb_sound/rom_singles/09-wave read while on.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-cgb-apu"
+  },
+  {
+    "rom": "cgb_sound/rom_singles/10-wave trigger while on.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-cgb-apu"
+  },
+  {
+    "rom": "cgb_sound/rom_singles/11-regs after power.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-cgb-apu"
+  },
+  {
+    "rom": "cgb_sound/rom_singles/12-wave.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-cgb-apu"
+  },
+  {
+    "rom": "cpu_instrs/cpu_instrs.gb",
+    "cycles": 500000000,
+    "timeout": 180,
+    "kind": "dmg-cpu"
+  },
+  {
+    "rom": "cpu_instrs/individual/01-special.gb",
+    "cycles": 50000000,
+    "timeout": 60,
+    "kind": "dmg-cpu"
+  },
+  {
+    "rom": "cpu_instrs/individual/02-interrupts.gb",
+    "cycles": 50000000,
+    "timeout": 60,
+    "kind": "dmg-cpu"
+  },
+  {
+    "rom": "cpu_instrs/individual/03-op sp,hl.gb",
+    "cycles": 50000000,
+    "timeout": 60,
+    "kind": "dmg-cpu"
+  },
+  {
+    "rom": "cpu_instrs/individual/04-op r,imm.gb",
+    "cycles": 50000000,
+    "timeout": 60,
+    "kind": "dmg-cpu"
+  },
+  {
+    "rom": "cpu_instrs/individual/05-op rp.gb",
+    "cycles": 50000000,
+    "timeout": 60,
+    "kind": "dmg-cpu"
+  },
+  {
+    "rom": "cpu_instrs/individual/06-ld r,r.gb",
+    "cycles": 50000000,
+    "timeout": 60,
+    "kind": "dmg-cpu"
+  },
+  {
+    "rom": "cpu_instrs/individual/07-jr,jp,call,ret,rst.gb",
+    "cycles": 50000000,
+    "timeout": 60,
+    "kind": "dmg-cpu"
+  },
+  {
+    "rom": "cpu_instrs/individual/08-misc instrs.gb",
+    "cycles": 50000000,
+    "timeout": 60,
+    "kind": "dmg-cpu"
+  },
+  {
+    "rom": "cpu_instrs/individual/09-op r,r.gb",
+    "cycles": 50000000,
+    "timeout": 60,
+    "kind": "dmg-cpu"
+  },
+  {
+    "rom": "cpu_instrs/individual/10-bit ops.gb",
+    "cycles": 50000000,
+    "timeout": 60,
+    "kind": "dmg-cpu"
+  },
+  {
+    "rom": "cpu_instrs/individual/11-op a,(hl).gb",
+    "cycles": 50000000,
+    "timeout": 60,
+    "kind": "dmg-cpu"
+  },
+  {
+    "rom": "dmg_sound/dmg_sound.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "dmg-apu"
+  },
+  {
+    "rom": "dmg_sound/rom_singles/01-registers.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "dmg-apu"
+  },
+  {
+    "rom": "dmg_sound/rom_singles/02-len ctr.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "dmg-apu"
+  },
+  {
+    "rom": "dmg_sound/rom_singles/03-trigger.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "dmg-apu"
+  },
+  {
+    "rom": "dmg_sound/rom_singles/04-sweep.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "dmg-apu"
+  },
+  {
+    "rom": "dmg_sound/rom_singles/05-sweep details.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "dmg-apu"
+  },
+  {
+    "rom": "dmg_sound/rom_singles/06-overflow on trigger.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "dmg-apu"
+  },
+  {
+    "rom": "dmg_sound/rom_singles/07-len sweep period sync.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "dmg-apu"
+  },
+  {
+    "rom": "dmg_sound/rom_singles/08-len ctr during power.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "dmg-apu"
+  },
+  {
+    "rom": "dmg_sound/rom_singles/09-wave read while on.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "dmg-apu"
+  },
+  {
+    "rom": "dmg_sound/rom_singles/10-wave trigger while on.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "dmg-apu"
+  },
+  {
+    "rom": "dmg_sound/rom_singles/11-regs after power.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "dmg-apu"
+  },
+  {
+    "rom": "dmg_sound/rom_singles/12-wave write while on.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "dmg-apu"
+  },
+  {
+    "rom": "halt_bug.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "timing"
+  },
+  {
+    "rom": "instr_timing/instr_timing.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "timing"
+  },
+  {
+    "rom": "interrupt_time/interrupt_time.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "timing"
+  },
+  {
+    "rom": "mem_timing/individual/01-read_timing.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "timing"
+  },
+  {
+    "rom": "mem_timing/individual/02-write_timing.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "timing"
+  },
+  {
+    "rom": "mem_timing/individual/03-modify_timing.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "timing"
+  },
+  {
+    "rom": "mem_timing/mem_timing.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "timing"
+  },
+  {
+    "rom": "mem_timing-2/mem_timing.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "timing"
+  },
+  {
+    "rom": "mem_timing-2/rom_singles/01-read_timing.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "timing"
+  },
+  {
+    "rom": "mem_timing-2/rom_singles/02-write_timing.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "timing"
+  },
+  {
+    "rom": "mem_timing-2/rom_singles/03-modify_timing.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "timing"
+  },
+  {
+    "rom": "oam_bug/oam_bug.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-oam-bug"
+  },
+  {
+    "rom": "oam_bug/rom_singles/1-lcd_sync.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-oam-bug"
+  },
+  {
+    "rom": "oam_bug/rom_singles/2-causes.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-oam-bug"
+  },
+  {
+    "rom": "oam_bug/rom_singles/3-non_causes.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-oam-bug"
+  },
+  {
+    "rom": "oam_bug/rom_singles/4-scanline_timing.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-oam-bug"
+  },
+  {
+    "rom": "oam_bug/rom_singles/5-timing_bug.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-oam-bug"
+  },
+  {
+    "rom": "oam_bug/rom_singles/6-timing_no_bug.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-oam-bug"
+  },
+  {
+    "rom": "oam_bug/rom_singles/7-timing_effect.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-oam-bug"
+  },
+  {
+    "rom": "oam_bug/rom_singles/8-instr_effect.gb",
+    "cycles": 20000000,
+    "timeout": 20,
+    "kind": "unsupported-oam-bug"
+  }
+]

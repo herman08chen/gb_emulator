@@ -96,6 +96,10 @@ class banked_cartridge : public cartridge_t {
             ram[index] = value;
     }
 
+    [[nodiscard]] u8 debug_read_ram(const std::size_t offset) const noexcept override {
+        return offset < ram.size() ? ram[offset] : 0xFF;
+    }
+
   public:
     [[nodiscard]] const header& metadata() const noexcept override {
         return info;
@@ -176,7 +180,8 @@ class mbc1 final : public banked_cartridge {
         if (address < 0x8000)
             return rom_byte(selected_rom_bank(false), address - 0x4000);
         if (address >= 0xA000 && address < 0xC000 && ram_enabled && !ram.empty()) {
-            const auto bank = ram_mode ? bank_high & 3 : 0;
+            const auto bank_count = ram.size() / 0x2000;
+            const auto bank = (ram_mode && bank_count > 0) ? (bank_high & 3) % bank_count : 0;
             return ram_byte(static_cast<std::size_t>(bank) * 0x2000 + address - 0xA000);
         }
         return 0xFF;
@@ -191,7 +196,8 @@ class mbc1 final : public banked_cartridge {
         else if (address < 0x8000)
             ram_mode = (value & 1) != 0;
         else if (address >= 0xA000 && address < 0xC000 && ram_enabled && !ram.empty()) {
-            const auto bank = ram_mode ? bank_high & 3 : 0;
+            const auto bank_count = ram.size() / 0x2000;
+            const auto bank = (ram_mode && bank_count > 0) ? (bank_high & 3) % bank_count : 0;
             set_ram_byte(static_cast<std::size_t>(bank) * 0x2000 + address - 0xA000, value);
         }
     }
@@ -227,6 +233,9 @@ class mbc2 final : public banked_cartridge {
         } else if (address >= 0xA000 && address < 0xC000 && ram_enabled) {
             internal_ram_[(address - 0xA000) & 0x01FF] = static_cast<u8>(value & 0x0F);
         }
+    }
+    [[nodiscard]] u8 debug_read_ram(const std::size_t offset) const noexcept override {
+        return offset < internal_ram_.size() ? internal_ram_[offset] : 0xFF;
     }
     void load_save(const std::filesystem::path& path) override {
         if (!info.battery)
@@ -297,8 +306,11 @@ class mbc3 final : public banked_cartridge {
         if (address < 0x8000)
             return rom_byte(rom_bank ? rom_bank : 1, address - 0x4000);
         if (address >= 0xA000 && address < 0xC000 && ram_enabled) {
-            if (ram_select <= 3)
-                return ram_byte(static_cast<std::size_t>(ram_select) * 0x2000 + address - 0xA000);
+            if (ram_select <= 3) {
+                const auto bank_count = ram.size() / 0x2000;
+                const auto bank = bank_count > 0 ? (ram_select % bank_count) : 0;
+                return ram_byte(static_cast<std::size_t>(bank) * 0x2000 + address - 0xA000);
+            }
             if (ram_select >= 0x08 && ram_select <= 0x0C) {
                 return (latched ? latched_rtc : rtc)[ram_select - 0x08];
             }
@@ -319,10 +331,12 @@ class mbc3 final : public banked_cartridge {
             }
             latch_state = value;
         } else if (address >= 0xA000 && address < 0xC000 && ram_enabled) {
-            if (ram_select <= 3)
-                set_ram_byte(static_cast<std::size_t>(ram_select) * 0x2000 + address - 0xA000,
+            if (ram_select <= 3) {
+                const auto bank_count = ram.size() / 0x2000;
+                const auto bank = bank_count > 0 ? (ram_select % bank_count) : 0;
+                set_ram_byte(static_cast<std::size_t>(bank) * 0x2000 + address - 0xA000,
                              value);
-            else if (ram_select >= 0x08 && ram_select <= 0x0C) {
+            } else if (ram_select >= 0x08 && ram_select <= 0x0C) {
                 switch (ram_select) {
                 case 0x08:
                     rtc[0] = static_cast<u8>(value % 60);
@@ -410,7 +424,7 @@ class mbc3 final : public banked_cartridge {
 };
 
 class mbc5 final : public banked_cartridge {
-    unsigned rom_bank{};
+    unsigned rom_bank{1};
     u8 ram_bank{};
     bool ram_enabled{};
     bool rumble_enabled{};
@@ -472,6 +486,16 @@ std::unique_ptr<cartridge_t> make_cartridge(std::vector<cartridge_t::u8> rom) {
     metadata.rom_size_valid = rom.size() >= metadata.rom_size;
     if (metadata.type == 0x05 || metadata.type == 0x06)
         metadata.ram_size = 512;
+    const bool type_has_ram = (metadata.type == 0x02 || metadata.type == 0x03 ||
+                               metadata.type == 0x08 || metadata.type == 0x09 ||
+                               metadata.type == 0x0C || metadata.type == 0x0D ||
+                               metadata.type == 0x10 || metadata.type == 0x12 ||
+                               metadata.type == 0x13 || metadata.type == 0x1A ||
+                               metadata.type == 0x1B || metadata.type == 0x1D ||
+                               metadata.type == 0x1E || metadata.type == 0xFF);
+    if (type_has_ram && metadata.ram_size == 0)
+        metadata.ram_size = 0x2000;
+
     metadata.battery = metadata.type == 0x03 || metadata.type == 0x06 || metadata.type == 0x09 ||
                        metadata.type == 0x0D || metadata.type == 0x0F || metadata.type == 0x10 ||
                        metadata.type == 0x13 || metadata.type == 0x1B || metadata.type == 0x1E;

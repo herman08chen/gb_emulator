@@ -1,0 +1,524 @@
+[
+  {
+    "rom": "cgb_sound/cgb_sound.gb",
+    "category": "cgb_sound",
+    "kind": "unsupported-cgb-apu",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/cgb_sound__cgb_sound.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "cgb_sound/rom_singles/01-registers.gb",
+    "category": "cgb_sound",
+    "kind": "unsupported-cgb-apu",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/cgb_sound__rom_singles__01-registers.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "cgb_sound/rom_singles/02-len ctr.gb",
+    "category": "cgb_sound",
+    "kind": "unsupported-cgb-apu",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/cgb_sound__rom_singles__02-len_ctr.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "cgb_sound/rom_singles/03-trigger.gb",
+    "category": "cgb_sound",
+    "kind": "unsupported-cgb-apu",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/cgb_sound__rom_singles__03-trigger.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "cgb_sound/rom_singles/04-sweep.gb",
+    "category": "cgb_sound",
+    "kind": "unsupported-cgb-apu",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/cgb_sound__rom_singles__04-sweep.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "cgb_sound/rom_singles/05-sweep details.gb",
+    "category": "cgb_sound",
+    "kind": "unsupported-cgb-apu",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/cgb_sound__rom_singles__05-sweep_details.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "cgb_sound/rom_singles/06-overflow on trigger.gb",
+    "category": "cgb_sound",
+    "kind": "unsupported-cgb-apu",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/cgb_sound__rom_singles__06-overflow_on_trigger.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "cgb_sound/rom_singles/07-len sweep period sync.gb",
+    "category": "cgb_sound",
+    "kind": "unsupported-cgb-apu",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/cgb_sound__rom_singles__07-len_sweep_period_sync.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "cgb_sound/rom_singles/08-len ctr during power.gb",
+    "category": "cgb_sound",
+    "kind": "unsupported-cgb-apu",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/cgb_sound__rom_singles__08-len_ctr_during_power.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "cgb_sound/rom_singles/09-wave read while on.gb",
+    "category": "cgb_sound",
+    "kind": "unsupported-cgb-apu",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/cgb_sound__rom_singles__09-wave_read_while_on.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "cgb_sound/rom_singles/10-wave trigger while on.gb",
+    "category": "cgb_sound",
+    "kind": "unsupported-cgb-apu",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/cgb_sound__rom_singles__10-wave_trigger_while_on.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "cgb_sound/rom_singles/11-regs after power.gb",
+    "category": "cgb_sound",
+    "kind": "unsupported-cgb-apu",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/cgb_sound__rom_singles__11-regs_after_power.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "cgb_sound/rom_singles/12-wave.gb",
+    "category": "cgb_sound",
+    "kind": "unsupported-cgb-apu",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/cgb_sound__rom_singles__12-wave.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "cpu_instrs/cpu_instrs.gb",
+    "category": "cpu_instrs",
+    "kind": "dmg-cpu",
+    "status": "pass",
+    "seconds": 44.15,
+    "output": "test-roms/results/cpu_instrs__cpu_instrs.txt",
+    "serial_tail": "cpu_instrs\n\n01:ok  02:ok  03:ok  04:ok  05:ok  06:ok  07:ok  08:ok  09:ok  10:ok  11:ok  \n\nPassed"
+  },
+  {
+    "rom": "cpu_instrs/individual/01-special.gb",
+    "category": "cpu_instrs",
+    "kind": "dmg-cpu",
+    "status": "pass",
+    "seconds": 2.73,
+    "output": "test-roms/results/cpu_instrs__individual__01-special.txt",
+    "serial_tail": "01-special\n\n\nPassed"
+  },
+  {
+    "rom": "cpu_instrs/individual/02-interrupts.gb",
+    "category": "cpu_instrs",
+    "kind": "dmg-cpu",
+    "status": "pass",
+    "seconds": 0.45,
+    "output": "test-roms/results/cpu_instrs__individual__02-interrupts.txt",
+    "serial_tail": "02-interrupts\n\n\nPassed"
+  },
+  {
+    "rom": "cpu_instrs/individual/03-op sp,hl.gb",
+    "category": "cpu_instrs",
+    "kind": "dmg-cpu",
+    "status": "pass",
+    "seconds": 1.86,
+    "output": "test-roms/results/cpu_instrs__individual__03-op_sp,hl.txt",
+    "serial_tail": "03-op sp,hl\n\n\nPassed"
+  },
+  {
+    "rom": "cpu_instrs/individual/04-op r,imm.gb",
+    "category": "cpu_instrs",
+    "kind": "dmg-cpu",
+    "status": "pass",
+    "seconds": 2.16,
+    "output": "test-roms/results/cpu_instrs__individual__04-op_r,imm.txt",
+    "serial_tail": "04-op r,imm\n\n\nPassed"
+  },
+  {
+    "rom": "cpu_instrs/individual/05-op rp.gb",
+    "category": "cpu_instrs",
+    "kind": "dmg-cpu",
+    "status": "pass",
+    "seconds": 3.07,
+    "output": "test-roms/results/cpu_instrs__individual__05-op_rp.txt",
+    "serial_tail": "05-op rp\n\n\nPassed"
+  },
+  {
+    "rom": "cpu_instrs/individual/06-ld r,r.gb",
+    "category": "cpu_instrs",
+    "kind": "dmg-cpu",
+    "status": "pass",
+    "seconds": 0.63,
+    "output": "test-roms/results/cpu_instrs__individual__06-ld_r,r.txt",
+    "serial_tail": "06-ld r,r\n\n\nPassed"
+  },
+  {
+    "rom": "cpu_instrs/individual/07-jr,jp,call,ret,rst.gb",
+    "category": "cpu_instrs",
+    "kind": "dmg-cpu",
+    "status": "pass",
+    "seconds": 0.79,
+    "output": "test-roms/results/cpu_instrs__individual__07-jr,jp,call,ret,rst.txt",
+    "serial_tail": "07-jr,jp,call,ret,rst\n\n\nPassed"
+  },
+  {
+    "rom": "cpu_instrs/individual/08-misc instrs.gb",
+    "category": "cpu_instrs",
+    "kind": "dmg-cpu",
+    "status": "pass",
+    "seconds": 0.63,
+    "output": "test-roms/results/cpu_instrs__individual__08-misc_instrs.txt",
+    "serial_tail": "08-misc instrs\n\n\nPassed"
+  },
+  {
+    "rom": "cpu_instrs/individual/09-op r,r.gb",
+    "category": "cpu_instrs",
+    "kind": "dmg-cpu",
+    "status": "pass",
+    "seconds": 11.11,
+    "output": "test-roms/results/cpu_instrs__individual__09-op_r,r.txt",
+    "serial_tail": "09-op r,r\n\n\nPassed"
+  },
+  {
+    "rom": "cpu_instrs/individual/10-bit ops.gb",
+    "category": "cpu_instrs",
+    "kind": "dmg-cpu",
+    "status": "timeout",
+    "seconds": 10.45,
+    "output": "test-roms/results/cpu_instrs__individual__10-bit_ops.txt",
+    "serial_tail": "10-bit ops\n\n"
+  },
+  {
+    "rom": "cpu_instrs/individual/11-op a,(hl).gb",
+    "category": "cpu_instrs",
+    "kind": "dmg-cpu",
+    "status": "timeout",
+    "seconds": 11.44,
+    "output": "test-roms/results/cpu_instrs__individual__11-op_a,(hl).txt",
+    "serial_tail": "11-op a,(hl)\n\n"
+  },
+  {
+    "rom": "dmg_sound/dmg_sound.gb",
+    "category": "dmg_sound",
+    "kind": "dmg-apu",
+    "status": "timeout",
+    "seconds": 3.93,
+    "output": "test-roms/results/dmg_sound__dmg_sound.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "dmg_sound/rom_singles/01-registers.gb",
+    "category": "dmg_sound",
+    "kind": "dmg-apu",
+    "status": "timeout",
+    "seconds": 4.37,
+    "output": "test-roms/results/dmg_sound__rom_singles__01-registers.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "dmg_sound/rom_singles/02-len ctr.gb",
+    "category": "dmg_sound",
+    "kind": "dmg-apu",
+    "status": "timeout",
+    "seconds": 5.22,
+    "output": "test-roms/results/dmg_sound__rom_singles__02-len_ctr.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "dmg_sound/rom_singles/03-trigger.gb",
+    "category": "dmg_sound",
+    "kind": "dmg-apu",
+    "status": "timeout",
+    "seconds": 3.58,
+    "output": "test-roms/results/dmg_sound__rom_singles__03-trigger.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "dmg_sound/rom_singles/04-sweep.gb",
+    "category": "dmg_sound",
+    "kind": "dmg-apu",
+    "status": "timeout",
+    "seconds": 5.04,
+    "output": "test-roms/results/dmg_sound__rom_singles__04-sweep.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "dmg_sound/rom_singles/05-sweep details.gb",
+    "category": "dmg_sound",
+    "kind": "dmg-apu",
+    "status": "timeout",
+    "seconds": 5.24,
+    "output": "test-roms/results/dmg_sound__rom_singles__05-sweep_details.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "dmg_sound/rom_singles/06-overflow on trigger.gb",
+    "category": "dmg_sound",
+    "kind": "dmg-apu",
+    "status": "timeout",
+    "seconds": 3.57,
+    "output": "test-roms/results/dmg_sound__rom_singles__06-overflow_on_trigger.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "dmg_sound/rom_singles/07-len sweep period sync.gb",
+    "category": "dmg_sound",
+    "kind": "dmg-apu",
+    "status": "timeout",
+    "seconds": 3.57,
+    "output": "test-roms/results/dmg_sound__rom_singles__07-len_sweep_period_sync.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "dmg_sound/rom_singles/08-len ctr during power.gb",
+    "category": "dmg_sound",
+    "kind": "dmg-apu",
+    "status": "timeout",
+    "seconds": 5.53,
+    "output": "test-roms/results/dmg_sound__rom_singles__08-len_ctr_during_power.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "dmg_sound/rom_singles/09-wave read while on.gb",
+    "category": "dmg_sound",
+    "kind": "dmg-apu",
+    "status": "timeout",
+    "seconds": 3.87,
+    "output": "test-roms/results/dmg_sound__rom_singles__09-wave_read_while_on.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "dmg_sound/rom_singles/10-wave trigger while on.gb",
+    "category": "dmg_sound",
+    "kind": "dmg-apu",
+    "status": "timeout",
+    "seconds": 3.86,
+    "output": "test-roms/results/dmg_sound__rom_singles__10-wave_trigger_while_on.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "dmg_sound/rom_singles/11-regs after power.gb",
+    "category": "dmg_sound",
+    "kind": "dmg-apu",
+    "status": "timeout",
+    "seconds": 3.85,
+    "output": "test-roms/results/dmg_sound__rom_singles__11-regs_after_power.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "dmg_sound/rom_singles/12-wave write while on.gb",
+    "category": "dmg_sound",
+    "kind": "dmg-apu",
+    "status": "timeout",
+    "seconds": 5.47,
+    "output": "test-roms/results/dmg_sound__rom_singles__12-wave_write_while_on.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "halt_bug.gb",
+    "category": "halt_bug",
+    "kind": "timing",
+    "status": "timeout",
+    "seconds": 3.68,
+    "output": "test-roms/results/halt_bug.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "instr_timing/instr_timing.gb",
+    "category": "instr_timing",
+    "kind": "timing",
+    "status": "pass",
+    "seconds": 0.8,
+    "output": "test-roms/results/instr_timing__instr_timing.txt",
+    "serial_tail": "instr_timing\n\n\nPassed"
+  },
+  {
+    "rom": "interrupt_time/interrupt_time.gb",
+    "category": "interrupt_time",
+    "kind": "timing",
+    "status": "timeout",
+    "seconds": 4.26,
+    "output": "test-roms/results/interrupt_time__interrupt_time.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "mem_timing/individual/01-read_timing.gb",
+    "category": "mem_timing",
+    "kind": "timing",
+    "status": "pass",
+    "seconds": 0.56,
+    "output": "test-roms/results/mem_timing__individual__01-read_timing.txt",
+    "serial_tail": "01-read_timing\n\n\nPassed"
+  },
+  {
+    "rom": "mem_timing/individual/02-write_timing.gb",
+    "category": "mem_timing",
+    "kind": "timing",
+    "status": "pass",
+    "seconds": 0.39,
+    "output": "test-roms/results/mem_timing__individual__02-write_timing.txt",
+    "serial_tail": "02-write_timing\n\n\nPassed"
+  },
+  {
+    "rom": "mem_timing/individual/03-modify_timing.gb",
+    "category": "mem_timing",
+    "kind": "timing",
+    "status": "pass",
+    "seconds": 0.6,
+    "output": "test-roms/results/mem_timing__individual__03-modify_timing.txt",
+    "serial_tail": "03-modify_timing\n\n\nPassed"
+  },
+  {
+    "rom": "mem_timing/mem_timing.gb",
+    "category": "mem_timing",
+    "kind": "timing",
+    "status": "pass",
+    "seconds": 1.64,
+    "output": "test-roms/results/mem_timing__mem_timing.txt",
+    "serial_tail": "mem_timing\n\n01:ok  02:ok  03:ok  \n\nPassed"
+  },
+  {
+    "rom": "mem_timing-2/mem_timing.gb",
+    "category": "mem_timing-2",
+    "kind": "timing",
+    "status": "timeout",
+    "seconds": 4.03,
+    "output": "test-roms/results/mem_timing-2__mem_timing.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "mem_timing-2/rom_singles/01-read_timing.gb",
+    "category": "mem_timing-2",
+    "kind": "timing",
+    "status": "timeout",
+    "seconds": 4.02,
+    "output": "test-roms/results/mem_timing-2__rom_singles__01-read_timing.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "mem_timing-2/rom_singles/02-write_timing.gb",
+    "category": "mem_timing-2",
+    "kind": "timing",
+    "status": "timeout",
+    "seconds": 4.79,
+    "output": "test-roms/results/mem_timing-2__rom_singles__02-write_timing.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "mem_timing-2/rom_singles/03-modify_timing.gb",
+    "category": "mem_timing-2",
+    "kind": "timing",
+    "status": "timeout",
+    "seconds": 3.64,
+    "output": "test-roms/results/mem_timing-2__rom_singles__03-modify_timing.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "oam_bug/oam_bug.gb",
+    "category": "oam_bug",
+    "kind": "unsupported-oam-bug",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/oam_bug__oam_bug.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "oam_bug/rom_singles/1-lcd_sync.gb",
+    "category": "oam_bug",
+    "kind": "unsupported-oam-bug",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/oam_bug__rom_singles__1-lcd_sync.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "oam_bug/rom_singles/2-causes.gb",
+    "category": "oam_bug",
+    "kind": "unsupported-oam-bug",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/oam_bug__rom_singles__2-causes.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "oam_bug/rom_singles/3-non_causes.gb",
+    "category": "oam_bug",
+    "kind": "unsupported-oam-bug",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/oam_bug__rom_singles__3-non_causes.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "oam_bug/rom_singles/4-scanline_timing.gb",
+    "category": "oam_bug",
+    "kind": "unsupported-oam-bug",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/oam_bug__rom_singles__4-scanline_timing.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "oam_bug/rom_singles/5-timing_bug.gb",
+    "category": "oam_bug",
+    "kind": "unsupported-oam-bug",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/oam_bug__rom_singles__5-timing_bug.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "oam_bug/rom_singles/6-timing_no_bug.gb",
+    "category": "oam_bug",
+    "kind": "unsupported-oam-bug",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/oam_bug__rom_singles__6-timing_no_bug.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "oam_bug/rom_singles/7-timing_effect.gb",
+    "category": "oam_bug",
+    "kind": "unsupported-oam-bug",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/oam_bug__rom_singles__7-timing_effect.txt",
+    "serial_tail": ""
+  },
+  {
+    "rom": "oam_bug/rom_singles/8-instr_effect.gb",
+    "category": "oam_bug",
+    "kind": "unsupported-oam-bug",
+    "status": "unsupported",
+    "seconds": 0.0,
+    "output": "test-roms/results/oam_bug__rom_singles__8-instr_effect.txt",
+    "serial_tail": ""
+  }
+]

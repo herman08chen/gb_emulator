@@ -37,6 +37,9 @@ class ppu_t {
     u8 window_line_{};
     bool frame_ready_{};
     u8 last_stat_signal_{};
+    bool lyc_coincidence_{false};
+    bool first_scanline_{false};
+    bool lcd_enabled_{true};
 
     void render_scanline(u8 line) noexcept;
     void update_stat() noexcept;

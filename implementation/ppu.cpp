@@ -15,53 +15,99 @@ void ppu_t::reset() noexcept {
     mode3_end_ = 252;
     window_line_ = 0;
     frame_ready_ = false;
-    last_stat_signal_ = false;
+    last_stat_signal_ = 0;
+    lyc_coincidence_ = false;
+    first_scanline_ = false;
+    lcd_enabled_ = true;
     frame_.fill(0);
     bus_.write_ppu(0xFF44, 0);
-    bus_.write_ppu(0xFF41, 0x02);
+    bus_.write_ppu(0xFF41, 0x80);
     update_stat();
 }
 
 void ppu_t::tick() noexcept {
     const u8 lcdc = bus_.read_ppu(0xFF40);
-    if ((lcdc & 0x80) == 0) {
+    const bool lcd_on = (lcdc & 0x80) != 0;
+    if (!lcd_on) {
+        if (lcd_enabled_) {
+            lcd_enabled_ = false;
+            first_scanline_ = false;
+            dot_ = 0;
+            window_line_ = 0;
+            bus_.write_ppu(0xFF44, 0);
+            update_stat();
+        }
+        return;
+    }
+
+    if (!lcd_enabled_) {
+        lcd_enabled_ = true;
+        first_scanline_ = true;
         dot_ = 0;
         window_line_ = 0;
         bus_.write_ppu(0xFF44, 0);
         update_stat();
-        return;
     }
 
     const u8 ly = bus_.read_ppu(0xFF44);
     ++dot_;
+
     if (dot_ == 80 && ly < 144) {
         const u8 active_lcdc = bus_.read_ppu(0xFF40);
-        unsigned sprite_count = 0;
+        const u8 scx = bus_.read_ppu(0xFF43);
+        const u8 wx = bus_.read_ppu(0xFF4B);
+        const u8 wy = bus_.read_ppu(0xFF4A);
+        const bool window =
+            (active_lcdc & 0x21) == 0x21 && ly >= wy && wx < 167;
+
+        unsigned sprite_penalty_dots = 0;
         if (active_lcdc & 0x02) {
             const unsigned sprite_height = (active_lcdc & 0x04) ? 16 : 8;
+            std::array<int, 10> sprites_x{};
+            unsigned sprite_count = 0;
             for (unsigned i = 0; i < 40 && sprite_count < 10; ++i) {
                 const int sy =
                     static_cast<int>(bus_.read_ppu(static_cast<u16>(0xFE00 + i * 4))) - 16;
                 if (static_cast<int>(ly) >= sy &&
-                    static_cast<int>(ly) < sy + static_cast<int>(sprite_height))
-                    ++sprite_count;
+                    static_cast<int>(ly) < sy + static_cast<int>(sprite_height)) {
+                    sprites_x[sprite_count++] =
+                        static_cast<int>(bus_.read_ppu(static_cast<u16>(0xFE00 + i * 4 + 1)));
+                }
             }
+            std::array<int, 23> buckets{};
+            const int fine_scx = scx & 7;
+            unsigned total = 0;
+            for (unsigned i = 0; i < sprite_count; ++i) {
+                const int x = sprites_x[i];
+                if (x >= 168)
+                    continue;
+                const int bucket = (x + fine_scx) >> 3;
+                if (bucket >= 0 && static_cast<std::size_t>(bucket) < buckets.size()) {
+                    const int stall = 5 - ((x + fine_scx) & 7);
+                    if (stall > buckets[static_cast<std::size_t>(bucket)])
+                        buckets[static_cast<std::size_t>(bucket)] = stall;
+                }
+                total += 6;
+            }
+            for (const int b : buckets)
+                total += static_cast<unsigned>(b);
+            sprite_penalty_dots = (total / 4) * 4;
         }
-        const u8 wx = bus_.read_ppu(0xFF4B);
-        const bool window = (active_lcdc & 0x21) == 0x21 && ly >= bus_.read_ppu(0xFF4A) && wx < 167;
-        const unsigned mode3_length =
-            172 + (bus_.read_ppu(0xFF43) & 7) + sprite_count * 6 + (window ? 6 : 0);
+        const unsigned mode3_length = 172 + (scx & 7) + sprite_penalty_dots + (window ? 6 : 0);
         mode3_end_ = std::min(369u, 80u + mode3_length);
     }
+
     if (dot_ == mode3_end_ && ly < 144)
         render_scanline(ly);
-    if (dot_ >= 456) {
+
+    const unsigned line_dots = (first_scanline_ && ly == 0) ? 452u : 456u;
+    if (dot_ >= line_dots) {
         dot_ = 0;
+        first_scanline_ = false;
         const u8 next = static_cast<u8>(ly + 1);
         bus_.write_ppu(0xFF44, next >= 154 ? 0 : next);
-        if (next == 144)
-            window_line_ = 0;
         if (next == 144) {
+            window_line_ = 0;
             bus_.request_interrupt(0x01);
             frame_ready_ = true;
         }
@@ -73,17 +119,44 @@ void ppu_t::update_stat() noexcept {
     const u8 ly = bus_.read_ppu(0xFF44);
     u8 stat = bus_.read_ppu(0xFF41);
     const bool lcd_enabled = (bus_.read_ppu(0xFF40) & 0x80) != 0;
-    const u8 mode = !lcd_enabled ? 0 : ly >= 144 ? 1 : dot_ < 80 ? 2 : dot_ < mode3_end_ ? 3 : 0;
+
+    u8 mode = 0;
+    if (!lcd_enabled) {
+        mode = 0;
+    } else if (ly >= 144) {
+        mode = 1;
+    } else if (first_scanline_ && dot_ < 80) {
+        mode = 0;
+    } else if (dot_ < 80) {
+        mode = 2;
+    } else if (dot_ < mode3_end_) {
+        mode = 3;
+    } else {
+        mode = 0;
+    }
+
     stat = static_cast<u8>((stat & 0xFC) | mode);
-    stat = static_cast<u8>(stat & ~0x04);
-    if (ly == bus_.read_ppu(0xFF45))
-        stat |= 0x04;
+
+    if (lcd_enabled) {
+        lyc_coincidence_ = (ly == bus_.read_ppu(0xFF45));
+    }
+
+    stat = static_cast<u8>((stat & ~0x04) | (lyc_coincidence_ ? 0x04 : 0x00));
     bus_.write_ppu(0xFF41, static_cast<u8>(stat | 0x80));
     bus_.set_ppu_state(mode, lcd_enabled);
 
-    const u8 signal =
-        static_cast<u8>(((mode == 0) && (stat & 0x08)) || ((mode == 1) && (stat & 0x10)) ||
-                        ((mode == 2) && (stat & 0x20)) || ((stat & 0x04) && (stat & 0x40)));
+    u8 signal = 0;
+    if (lcd_enabled) {
+        if ((mode == 0) && (stat & 0x08))
+            signal = 1;
+        if ((mode == 1) && (stat & 0x10))
+            signal = 1;
+        if ((mode == 2) && (stat & 0x20))
+            signal = 1;
+    }
+    if (lyc_coincidence_ && (stat & 0x40))
+        signal = 1;
+
     if (signal && !last_stat_signal_)
         request_stat_interrupt();
     last_stat_signal_ = signal;

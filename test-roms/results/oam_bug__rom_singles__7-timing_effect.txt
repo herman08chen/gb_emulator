@@ -1,0 +1,1 @@
+Not run: unsupported hardware requirement (unsupported-oam-bug).

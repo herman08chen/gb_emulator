@@ -1,0 +1,205 @@
+[
+  {
+    "rom": "acceptance/timer/div_write.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.12,
+    "output": "test-roms/results/mooneye/acceptance__timer__div_write.txt"
+  },
+  {
+    "rom": "acceptance/div_timing.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__div_timing.txt"
+  },
+  {
+    "rom": "acceptance/timer/rapid_toggle.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__timer__rapid_toggle.txt"
+  },
+  {
+    "rom": "acceptance/timer/tim00.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__timer__tim00.txt"
+  },
+  {
+    "rom": "acceptance/timer/tima_reload.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__timer__tima_reload.txt"
+  },
+  {
+    "rom": "acceptance/timer/tima_write_reloading.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.01,
+    "output": "test-roms/results/mooneye/acceptance__timer__tima_write_reloading.txt"
+  },
+  {
+    "rom": "acceptance/timer/tma_write_reloading.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.01,
+    "output": "test-roms/results/mooneye/acceptance__timer__tma_write_reloading.txt"
+  },
+  {
+    "rom": "acceptance/intr_timing.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__intr_timing.txt"
+  },
+  {
+    "rom": "acceptance/ei_sequence.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__ei_sequence.txt"
+  },
+  {
+    "rom": "acceptance/ei_timing.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.01,
+    "output": "test-roms/results/mooneye/acceptance__ei_timing.txt"
+  },
+  {
+    "rom": "acceptance/di_timing-GS.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__di_timing-GS.txt"
+  },
+  {
+    "rom": "acceptance/rapid_di_ei.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.01,
+    "output": "test-roms/results/mooneye/acceptance__rapid_di_ei.txt"
+  },
+  {
+    "rom": "acceptance/halt_ime0_ei.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.01,
+    "output": "test-roms/results/mooneye/acceptance__halt_ime0_ei.txt"
+  },
+  {
+    "rom": "acceptance/halt_ime0_nointr_timing.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.03,
+    "output": "test-roms/results/mooneye/acceptance__halt_ime0_nointr_timing.txt"
+  },
+  {
+    "rom": "acceptance/halt_ime1_timing.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__halt_ime1_timing.txt"
+  },
+  {
+    "rom": "acceptance/reti_timing.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__reti_timing.txt"
+  },
+  {
+    "rom": "acceptance/reti_intr_timing.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__reti_intr_timing.txt"
+  },
+  {
+    "rom": "acceptance/oam_dma_timing.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__oam_dma_timing.txt"
+  },
+  {
+    "rom": "acceptance/oam_dma_start.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__oam_dma_start.txt"
+  },
+  {
+    "rom": "acceptance/oam_dma_restart.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__oam_dma_restart.txt"
+  },
+  {
+    "rom": "acceptance/ld_hl_sp_e_timing.gb",
+    "cycles": 200000000,
+    "status": "pass",
+    "seconds": 0.03,
+    "output": "test-roms/results/mooneye/acceptance__ld_hl_sp_e_timing.txt"
+  },
+  {
+    "rom": "acceptance/add_sp_e_timing.gb",
+    "cycles": 200000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__add_sp_e_timing.txt"
+  },
+  {
+    "rom": "acceptance/ppu/intr_2_0_timing.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__ppu__intr_2_0_timing.txt"
+  },
+  {
+    "rom": "acceptance/ppu/intr_2_mode0_timing.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__ppu__intr_2_mode0_timing.txt"
+  },
+  {
+    "rom": "acceptance/ppu/intr_2_mode0_timing_sprites.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.42,
+    "output": "test-roms/results/mooneye/acceptance__ppu__intr_2_mode0_timing_sprites.txt"
+  },
+  {
+    "rom": "acceptance/ppu/intr_2_mode3_timing.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__ppu__intr_2_mode3_timing.txt"
+  },
+  {
+    "rom": "acceptance/ppu/intr_2_oam_ok_timing.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__ppu__intr_2_oam_ok_timing.txt"
+  },
+  {
+    "rom": "acceptance/ppu/stat_irq_blocking.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__ppu__stat_irq_blocking.txt"
+  },
+  {
+    "rom": "acceptance/ppu/stat_lyc_onoff.gb",
+    "cycles": 20000000,
+    "status": "pass",
+    "seconds": 0.02,
+    "output": "test-roms/results/mooneye/acceptance__ppu__stat_lyc_onoff.txt"
+  }
+]

@@ -30,6 +30,10 @@ class cartridge_t {
     [[nodiscard]] virtual u8 read(u16 address) const noexcept = 0;
     virtual void write(u16 address, u8 value) noexcept = 0;
     [[nodiscard]] virtual const header& metadata() const noexcept = 0;
+    [[nodiscard]] virtual u8 debug_read_ram(std::size_t offset) const noexcept {
+        (void)offset;
+        return 0xFF;
+    }
     virtual void tick() noexcept {}
     virtual void load_save(const std::filesystem::path& path);
     virtual void save(const std::filesystem::path& path) const;
