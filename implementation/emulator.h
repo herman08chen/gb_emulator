@@ -28,12 +28,23 @@ class emulator_t {
     void save(const std::filesystem::path& path) const;
     void run_cycles(cycles_t cycles);
     void run_frame();
+    // Execute exactly one CPU instruction, advancing the normal shared clock
+    // (bus, PPU, CPU). If the CPU is halted or stopped with nothing to wake
+    // it, time advances up to max_cycles without retiring an instruction.
+    // Returns the number of T-cycles consumed.
+    cycles_t run_instruction(cycles_t max_cycles = 4'194'304);
     enum class run_result { stopped, timeout, pass, fail };
     struct run_options {
         cycles_t max_cycles{4'194'304};
         std::string pass_marker{"Passed"};
         std::string fail_marker{"Failed"};
         bool mooneye_protocol{};
+        // Optional sink for serial output produced during the run. It is
+        // called with the bytes in the order they were completed, from the
+        // serial byte buffer of the bus. The callable and everything it
+        // captures must stay valid until run_headless() returns; the caller
+        // owns them. Use set_serial_output_callback() instead to observe the
+        // serial stream outside a run.
         std::function<void(char)> serial_sink;
     };
     [[nodiscard]] run_result run_headless(const run_options& options);
@@ -55,8 +66,22 @@ class emulator_t {
     [[nodiscard]] const ppu_t::framebuffer& frame() const noexcept {
         return ppu_.frame();
     }
+    [[nodiscard]] const ppu_t& ppu() const noexcept {
+        return ppu_;
+    }
     [[nodiscard]] std::string take_serial_output() noexcept {
         return bus_.take_serial_output();
+    }
+    // Registers an observer for bytes completed by the serial port. The
+    // ownership and lifetime contract is the one of
+    // memory_bus_t::set_serial_output_callback(): the bus copies the
+    // callable, the caller owns the captured context and must keep it valid
+    // until the observer is replaced or cleared.
+    void set_serial_output_callback(std::function<void(char)> callback) {
+        bus_.set_serial_output_callback(std::move(callback));
+    }
+    void clear_serial_output_callback() noexcept {
+        bus_.clear_serial_output_callback();
     }
     [[nodiscard]] const std::string& headless_serial() const noexcept {
         return headless_serial_;

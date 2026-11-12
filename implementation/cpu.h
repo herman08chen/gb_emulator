@@ -59,8 +59,10 @@ class cpu_t {
         cycles_until_next_op = 0;
         micro_instruction_active_ = false;
         micro_stage_ = 0;
+        pending_idu_access_ = 0;
         interrupt_active_ = false;
         interrupt_stage_ = 0;
+        interrupt_cancelled_ = false;
         total_cycles = 0;
         ime = false;
         ime_enable_delay = 0;
@@ -71,18 +73,55 @@ class cpu_t {
 
     void step() {
         ++total_cycles;
+        if (pending_idu_access_ != 0) {
+            // The increment/decrement unit access of the previous instruction
+            // reaches the bus in this machine cycle.
+            bus.oam_bug_idu(pending_idu_access_);
+            pending_idu_access_ = 0;
+        }
         if (interrupt_active_) {
-            if (interrupt_stage_ == 3) {
+            if (interrupt_stage_ == 2) {
+                // The implied decrement of the stack pointer drives the
+                // address bus in the cycle before the first push. The DMG OAM
+                // corruption bug depends on that access.
+                bus.oam_bug_idu(sp);
+            } else if (interrupt_stage_ == 3) {
+                // The upper PC byte is pushed first. On real hardware IE and
+                // IF are re-sampled after this write, so a push that
+                // overwrites IE can cancel a dispatch that was already in
+                // progress.
                 --sp;
-                bus.write(sp, static_cast<u8>(pc >> 8));
+                // The write shares its machine cycle with the second
+                // decrement of the stack pointer.
+                bus.oam_bug_write(sp, static_cast<u8>(pc >> 8));
+                const u8 pending =
+                    static_cast<u8>(bus.interrupt_flags() & bus.interrupt_enable());
+                if (pending == 0) {
+                    // Cancelled dispatch: IF stays untouched and PC is set to
+                    // 0x0000 in stage 4. The lower-byte push still happens and
+                    // the remaining dispatch cycles are still consumed.
+                    interrupt_cancelled_ = true;
+                } else {
+                    u8 m = 0x01;
+                    u16 v = 0x0040;
+                    while ((pending & m) == 0) {
+                        m = static_cast<u8>(m << 1);
+                        v += 8;
+                    }
+                    interrupt_vector_ = v;
+                    interrupt_mask_ = m;
+                    bus.write(0xFF0F, static_cast<u8>(bus.interrupt_flags() & ~interrupt_mask_));
+                }
             } else if (interrupt_stage_ == 4) {
                 --sp;
                 bus.write(sp, static_cast<u8>(pc));
-                pc = interrupt_vector_;
+                // A cancelled dispatch resumes at 0x0000, not at the vector.
+                pc = interrupt_cancelled_ ? 0x0000 : interrupt_vector_;
             }
             ++interrupt_stage_;
-            if (cycles_until_next_op != 0)
-                --cycles_until_next_op;
+            if (cycles_until_next_op != 0) {
+                cycles_until_next_op--;
+            }
             if (cycles_until_next_op == 0)
                 interrupt_active_ = false;
             return;
@@ -90,7 +129,7 @@ class cpu_t {
         if (micro_instruction_active_) {
             execute_micro_stage();
             if (cycles_until_next_op != 0) {
-                --cycles_until_next_op;
+                cycles_until_next_op--;
             }
             if (cycles_until_next_op == 0) {
                 micro_instruction_active_ = false;
@@ -103,18 +142,25 @@ class cpu_t {
             return;
         }
         if (stopped) {
-            if ((bus.interrupt_flags() & 0x10) == 0)
+            if ((bus.interrupt_flags() & 0x10u) == 0)
                 return;
             stopped = false;
         }
         if (halted) {
-            if (bus.interrupt_flags() & bus.interrupt_enable()) {
+            const u8 if_reg = bus.interrupt_flags();
+            const u8 ie_reg = bus.interrupt_enable();
+            // On real DMG, HALT wakes up when:
+            // - IME=1 and IE&IF != 0 (interrupt will be serviced)
+            // - IME=0 and IF != 0 (any interrupt request wakes HALT, but not serviced)
+            const bool wake = (ime && (if_reg & ie_reg) != 0) || (!ime && if_reg != 0);
+            if (wake) {
                 halted = false;
             } else {
                 return;
             }
         }
-        const u8 pending = static_cast<u8>(bus.interrupt_flags() & bus.interrupt_enable());
+        const u8 pending =
+            static_cast<u8>(bus.interrupt_flags() & bus.interrupt_enable());
         if (pending != 0 && ime) {
             service_interrupt(pending);
             return;
@@ -128,6 +174,10 @@ class cpu_t {
             throw_unimplemented(opcode);
         }
         (this->*current)();
+        // The duration of every instruction comes from the timing table, so
+        // that the legacy opcode path and the staged path cannot disagree
+        // about it.
+        cycles_until_next_op = instruction_machine_cycles(opcode);
         retire_instruction();
         if (cycles_until_next_op != 0) {
             --cycles_until_next_op;
@@ -140,12 +190,15 @@ class cpu_t {
     [[nodiscard]] cycles_t cycles() const noexcept {
         return total_cycles;
     }
+    [[nodiscard]] cycles_t instructions_retired() const noexcept {
+        return instructions_retired_;
+    }
     [[nodiscard]] cycles_t remaining_cycles() const noexcept {
         return cycles_until_next_op;
     }
     [[nodiscard]] state snapshot() const noexcept {
         return {
-            a,           static_cast<u8>(f & 0xF0), b, c, d, e, h, l, sp, pc, ime, halted, stopped,
+            a,           static_cast<u8>(f & 0xF0u), b, c, d, e, h, l, sp, pc, ime, halted, stopped,
             total_cycles};
     }
 
@@ -154,6 +207,7 @@ class cpu_t {
     u16 sp{}, pc{};
     cycles_t cycles_until_next_op{};
     cycles_t total_cycles{};
+    cycles_t instructions_retired_{};
     bool ime{};
     cycles_t ime_enable_delay{};
     bool halted{};
@@ -168,18 +222,23 @@ class cpu_t {
     u8 micro_data_{};
     u8 micro_cb_opcode_{};
     u16 micro_address_{};
+    // Address the 16-bit increment/decrement unit of the CPU drives onto the
+    // bus in the next machine cycle (0 when there is none).
+    u16 pending_idu_access_{};
     bool interrupt_active_{};
+    bool interrupt_cancelled_{};
     u8 interrupt_stage_{};
     u16 interrupt_vector_{};
+    u8 interrupt_mask_{};
 
     memory_bus_t& bus;
 
     void retire_instruction() noexcept {
+        ++instructions_retired_;
         if (ime_enable_delay != 0) {
             --ime_enable_delay;
-            if (ime_enable_delay == 0) {
+            if (ime_enable_delay == 0)
                 ime = true;
-            }
         }
     }
 
@@ -215,34 +274,576 @@ class cpu_t {
         return true;
     }
 
+    // The timing of an opcode.
+    //
+    // `machine_cycles` is the number of machine cycles the instruction takes
+    // and `not_taken_machine_cycles` the number of machine cycles a
+    // conditional instruction takes when its condition is false (zero when the
+    // instruction is not conditional).
+    //
+    // `read_mask` and `write_mask` hold the machine cycles of the bus
+    // accesses of the instruction that are not part of its own instruction
+    // stream: the data access of a load or a store, the read and the write of
+    // a read-modify-write instruction and the stack accesses of a push, a pop,
+    // a call and a return. Bit N of a mask stands for the machine cycle N+1.
+    // A zero mask means that the instruction performs no such access. The
+    // accesses of a conditional instruction describe the form in which its
+    // condition holds; the other form performs no access at all.
+    struct opcode_timing {
+        u8 machine_cycles;
+        u8 not_taken_machine_cycles;
+        u8 read_mask;
+        u8 write_mask;
+    };
+
+    // The timing of every opcode of the CPU.
+    //
+    // The number of machine cycles comes from the opcode timing table of the
+    // "Game Boy Instruction Set" (gbz80(7)), the table that the Pandocs and
+    // the gbdev optables reproduce. The machine cycle of every bus access
+    // comes from Blargg's `mem_timing` test ROM, which measures the access
+    // cycles on real DMG hardware, cross-checked against SameBoy's
+    // `Core/sm83_cpu.c`, whose CPU performs one bus access per machine cycle.
+    //
+    // The machine cycle is counted from the opcode fetch, which is the first
+    // machine cycle of the instruction.
+    static constexpr std::array<opcode_timing, 256> opcode_timings{{
+        {1, 1, 0, 0},
+        {3, 3, 0, 0},
+        {2, 2, 0, 2},
+        {2, 2, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 0, 0},
+        {1, 1, 0, 0},
+        {5, 5, 0, 24},
+        {2, 2, 0, 0},
+        {2, 2, 2, 0},
+        {2, 2, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 0, 0},
+        {3, 3, 0, 0},
+        {2, 2, 0, 2},
+        {2, 2, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 0, 0},
+        {1, 1, 0, 0},
+        {3, 3, 0, 0},
+        {2, 2, 0, 0},
+        {2, 2, 2, 0},
+        {2, 2, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 0, 0},
+        {1, 1, 0, 0},
+        {3, 2, 0, 0},
+        {3, 3, 0, 0},
+        {2, 2, 0, 2},
+        {2, 2, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 0, 0},
+        {1, 1, 0, 0},
+        {3, 2, 0, 0},
+        {2, 2, 0, 0},
+        {2, 2, 2, 0},
+        {2, 2, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 0, 0},
+        {1, 1, 0, 0},
+        {3, 2, 0, 0},
+        {3, 3, 0, 0},
+        {2, 2, 0, 2},
+        {2, 2, 0, 0},
+        {3, 3, 2, 4},
+        {3, 3, 2, 4},
+        {3, 3, 0, 4},
+        {1, 1, 0, 0},
+        {3, 2, 0, 0},
+        {2, 2, 0, 0},
+        {2, 2, 2, 0},
+        {2, 2, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 2, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 2, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 2, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 2, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 2, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 2, 0},
+        {1, 1, 0, 0},
+        {2, 2, 0, 2},
+        {2, 2, 0, 2},
+        {2, 2, 0, 2},
+        {2, 2, 0, 2},
+        {2, 2, 0, 2},
+        {2, 2, 0, 2},
+        {1, 1, 0, 0},
+        {2, 2, 0, 2},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 2, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 2, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 2, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 2, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 2, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 2, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 2, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 2, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {1, 1, 0, 0},
+        {2, 2, 2, 0},
+        {1, 1, 0, 0},
+        {5, 2, 12, 0},
+        {3, 3, 6, 0},
+        {4, 3, 0, 0},
+        {4, 4, 0, 0},
+        {6, 3, 0, 48},
+        {4, 4, 0, 12},
+        {2, 2, 0, 0},
+        {4, 4, 0, 12},
+        {5, 2, 12, 0},
+        {4, 4, 6, 0},
+        {4, 3, 0, 0},
+        {2, 2, 0, 0},
+        {6, 3, 0, 48},
+        {6, 6, 0, 48},
+        {2, 2, 0, 0},
+        {4, 4, 0, 12},
+        {5, 2, 12, 0},
+        {3, 3, 6, 0},
+        {4, 3, 0, 0},
+        {0, 0, 0, 0},
+        {6, 3, 0, 48},
+        {4, 4, 0, 12},
+        {2, 2, 0, 0},
+        {4, 4, 0, 12},
+        {5, 2, 12, 0},
+        {4, 4, 6, 0},
+        {4, 3, 0, 0},
+        {0, 0, 0, 0},
+        {6, 3, 0, 48},
+        {0, 0, 0, 0},
+        {2, 2, 0, 0},
+        {4, 4, 0, 12},
+        {3, 3, 0, 4},
+        {3, 3, 6, 0},
+        {2, 2, 0, 2},
+        {0, 0, 0, 0},
+        {0, 0, 0, 0},
+        {4, 4, 0, 12},
+        {2, 2, 0, 0},
+        {4, 4, 0, 12},
+        {4, 4, 0, 0},
+        {1, 1, 0, 0},
+        {4, 4, 0, 8},
+        {0, 0, 0, 0},
+        {0, 0, 0, 0},
+        {0, 0, 0, 0},
+        {2, 2, 0, 0},
+        {4, 4, 0, 12},
+        {3, 3, 4, 0},
+        {3, 3, 6, 0},
+        {2, 2, 2, 0},
+        {1, 1, 0, 0},
+        {0, 0, 0, 0},
+        {4, 4, 0, 12},
+        {2, 2, 0, 0},
+        {4, 4, 0, 12},
+        {3, 3, 0, 0},
+        {2, 2, 0, 0},
+        {4, 4, 8, 0},
+        {1, 1, 0, 0},
+        {0, 0, 0, 0},
+        {0, 0, 0, 0},
+        {2, 2, 0, 0},
+        {4, 4, 0, 12},
+    }};
+
+    // The timing of the operations of the CB prefix, indexed by the operation
+    // opcode. The prefix itself is the first machine cycle of the
+    // instruction, so the entry holds the duration of the whole instruction.
+    static constexpr std::array<opcode_timing, 256> cb_opcode_timings{{
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {3, 0, 4, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {3, 0, 4, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {3, 0, 4, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {3, 0, 4, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {3, 0, 4, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {3, 0, 4, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {3, 0, 4, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {3, 0, 4, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {2, 0, 0, 0},
+        {4, 0, 4, 8},
+        {2, 0, 0, 0},
+    }};
+
+    // The duration of an instruction. The CB prefix takes the duration of the
+    // operation that follows it, which the CB path reads from
+    // `cb_opcode_timings`.
     [[nodiscard]] static constexpr cycles_t instruction_machine_cycles(const u8 opcode) noexcept {
-        if (opcode == 0xCB) {
-            return 2; // The CB opcode determines the final duration.
+        return opcode_timings[opcode].machine_cycles;
+    }
+
+    // The duration of an instruction of the staged path. A conditional
+    // instruction is one machine cycle shorter when its condition is false.
+    [[nodiscard]] static constexpr cycles_t staged_machine_cycles(const u8 opcode,
+                                                                  const bool taken) noexcept {
+        const opcode_timing& timing = opcode_timings[opcode];
+        if (!taken && timing.not_taken_machine_cycles != 0) {
+            return timing.not_taken_machine_cycles;
         }
-        if (opcode == 0x08) {
-            return 5;
-        }
-        if (opcode == 0xE8)
-            return 4;
-        if (opcode == 0xF8)
-            return 3;
-        if (opcode == 0x10)
-            return 2;
-        if (opcode == 0xFA || opcode == 0xEA) {
-            return 4;
-        }
-        if ((opcode & 0xCF) == 0x01)
-            return 3;
-        if (opcode == 0xF0 || opcode == 0xE0 || opcode == 0x36 || opcode == 0x34 ||
-            opcode == 0x35) {
-            return 3;
-        }
-        if (opcode >= 0x40 && opcode <= 0xBF)
-            return 2;
-        if ((opcode & 0xC7) == 0x06) {
-            return ((opcode >> 3) & 7) == 6 ? 3 : 2;
-        }
-        return 2;
+        return timing.machine_cycles;
     }
 
     [[nodiscard]] static constexpr bool is_control_flow_micro_opcode(const u8 opcode) noexcept {
@@ -251,11 +852,11 @@ class cpu_t {
                opcode == 0xDA || opcode == 0xC3 || opcode == 0xC4 || opcode == 0xCC ||
                opcode == 0xCD || opcode == 0xD4 || opcode == 0xDC || opcode == 0xC0 ||
                opcode == 0xC8 || opcode == 0xD0 || opcode == 0xD8 || opcode == 0xC9 ||
-               opcode == 0xD9 || (opcode & 0xC7) == 0xC7;
+               opcode == 0xD9 || (opcode & 0xC7u) == 0xC7;
     }
 
     [[nodiscard]] static constexpr bool is_stack_micro_opcode(const u8 opcode) noexcept {
-        return (opcode & 0xCF) == 0xC5 || (opcode & 0xCF) == 0xC1;
+        return (opcode & 0xCFu) == 0xC5 || (opcode & 0xCFu) == 0xC1;
     }
 
     [[nodiscard]] bool condition_for_opcode(const u8 opcode) const noexcept {
@@ -285,31 +886,10 @@ class cpu_t {
         }
     }
 
+    // The duration of an instruction of the staged path. The conditional
+    // instructions take one machine cycle less when their condition is false.
     [[nodiscard]] cycles_t cycle_visible_instruction_cycles(const u8 opcode) const noexcept {
-        const bool condition = condition_for_opcode(opcode);
-        if (opcode == 0x18)
-            return 3;
-        if (opcode == 0x20 || opcode == 0x28 || opcode == 0x30 || opcode == 0x38)
-            return condition ? 3 : 2;
-        if (opcode == 0xC3)
-            return 4;
-        if (opcode == 0xC2 || opcode == 0xCA || opcode == 0xD2 || opcode == 0xDA)
-            return condition ? 4 : 3;
-        if (opcode == 0xCD)
-            return 6;
-        if (opcode == 0xC4 || opcode == 0xCC || opcode == 0xD4 || opcode == 0xDC)
-            return condition ? 6 : 3;
-        if (opcode == 0xC9 || opcode == 0xD9)
-            return 4;
-        if (opcode == 0xC0 || opcode == 0xC8 || opcode == 0xD0 || opcode == 0xD8)
-            return condition ? 5 : 2;
-        if ((opcode & 0xC7) == 0xC7)
-            return 4;
-        if ((opcode & 0xCF) == 0xC5)
-            return 4;
-        if ((opcode & 0xCF) == 0xC1)
-            return 3;
-        return instruction_machine_cycles(opcode);
+        return staged_machine_cycles(opcode, condition_for_opcode(opcode));
     }
 
     [[nodiscard]] u8 read_register_index(const unsigned index) const noexcept {
@@ -410,7 +990,7 @@ class cpu_t {
         const u8 output = static_cast<u8>(result);
         set_flag<flag_bits::z>(output == 0);
         set_flag<flag_bits::n>(false);
-        set_flag<flag_bits::h>(((a & 0x0F) + (value & 0x0F) + carry) > 0x0F);
+        set_flag<flag_bits::h>(((a & 0x0Fu) + (value & 0x0Fu) + carry) > 0x0F);
         set_flag<flag_bits::c>(result > 0xFF);
         a = output;
     }
@@ -422,7 +1002,7 @@ class cpu_t {
         const u8 output = static_cast<u8>(lhs - rhs);
         set_flag<flag_bits::z>(output == 0);
         set_flag<flag_bits::n>(true);
-        set_flag<flag_bits::h>((a & 0x0F) < ((value & 0x0F) + carry));
+        set_flag<flag_bits::h>((a & 0x0Fu) < ((value & 0x0Fu) + carry));
         set_flag<flag_bits::c>(lhs < rhs);
         if (store)
             a = output;
@@ -452,16 +1032,18 @@ class cpu_t {
         if (opcode == 0xCB) {
             if (micro_stage_ == 1) {
                 micro_cb_opcode_ = bus.read(immediate_address);
-                if ((micro_cb_opcode_ & 7) == 6) {
-                    const bool bit_test = (micro_cb_opcode_ >> 6) == 1;
-                    cycles_until_next_op = bit_test ? 2 : 3;
+                if ((micro_cb_opcode_ & 7u) == 6) {
+                    // The CB prefixed operations with a memory operand take
+                    // one machine cycle more than the ones with a register
+                    // operand.
+                    cycles_until_next_op = cb_opcode_timings[micro_cb_opcode_].machine_cycles - 1;
                 }
                 ++micro_stage_;
-                if ((micro_cb_opcode_ & 7) != 6) {
-                    const unsigned target = micro_cb_opcode_ & 7;
+                if ((micro_cb_opcode_ & 7u) != 6) {
+                    const unsigned target = micro_cb_opcode_ & 7u;
                     micro_data_ = read_register_index(target);
                     apply_cb_to_value(micro_cb_opcode_);
-                    if ((micro_cb_opcode_ >> 6) != 1) {
+                    if ((micro_cb_opcode_ >> 6u) != 1) {
                         write_register_index(target, micro_data_);
                     }
                     advance_pc<>(1);
@@ -473,7 +1055,7 @@ class cpu_t {
             if (micro_stage_ == 2) {
                 micro_data_ = bus.read(read<r16::HL>());
                 apply_cb_to_value(micro_cb_opcode_);
-                if ((micro_cb_opcode_ >> 6) == 1) {
+                if ((micro_cb_opcode_ >> 6u) == 1) {
                     advance_pc<>(1);
                     micro_instruction_active_ = false;
                     cycles_until_next_op = 0;
@@ -495,7 +1077,7 @@ class cpu_t {
         const u8 opcode = micro_opcode_;
         const auto immediate_address = static_cast<u16>(pc + (halt_bug ? 0 : 1));
         if (opcode >= 0x40 && opcode <= 0x7F) {
-            const unsigned destination = (opcode >> 3) & 7;
+            const unsigned destination = (opcode >> 3u) & 7;
             const unsigned source = opcode & 7;
             if (source == 6) {
                 write_register_index(destination, bus.read(read<r16::HL>()));
@@ -506,7 +1088,7 @@ class cpu_t {
             return true;
         }
         if (opcode >= 0x80 && opcode <= 0xBF) {
-            apply_alu((opcode >> 3) & 7, bus.read(read<r16::HL>()));
+            apply_alu((opcode >> 3u) & 7, bus.read(read<r16::HL>()));
             advance_pc<>();
             return true;
         }
@@ -593,9 +1175,12 @@ class cpu_t {
         }
 
         if (opcode == 0x10) {
-            (void)bus.read(immediate_address);
-            stopped = true;
-            advance_pc<>(1);
+            if (micro_stage_ == 1) {
+                (void)bus.read(immediate_address);
+                stopped = true;
+                advance_pc<>(1);
+                ++micro_stage_;
+            }
             return true;
         }
 
@@ -645,9 +1230,23 @@ class cpu_t {
                 address = read<r16::HL>();
             if (opcode == 0x02 || opcode == 0x12 || opcode == 0x22 || opcode == 0x32 ||
                 opcode == 0xE2) {
-                bus.write(address, a);
+                if (opcode == 0x22 || opcode == 0x32) {
+                    // The increment/decrement of HL shares the machine cycle
+                    // with the memory access, which the DMG OAM corruption bug
+                    // depends on.
+                    bus.oam_bug_write(address, a);
+                } else {
+                    bus.write(address, a);
+                }
             } else {
-                a = bus.read(address);
+                if (opcode == 0x2A || opcode == 0x3A) {
+                    // The increment/decrement of HL shares the machine cycle
+                    // with the memory access, which the DMG OAM corruption bug
+                    // depends on.
+                    a = bus.oam_bug_read(address);
+                } else {
+                    a = bus.read(address);
+                }
             }
             if (opcode == 0x22 || opcode == 0x2A)
                 write<r16::HL>(static_cast<u16>(address + 1));
@@ -707,6 +1306,10 @@ class cpu_t {
         const u8 opcode = micro_opcode_;
         if ((opcode & 0xCF) == 0xC5) { // PUSH rr
             if (micro_stage_ == 1) {
+                // The implied decrement of the stack pointer drives the
+                // address bus in the internal cycle of the instruction. The
+                // DMG OAM corruption bug depends on that access.
+                bus.oam_bug_idu(sp);
                 ++micro_stage_; // Internal stack preparation cycle.
                 return true;
             }
@@ -729,7 +1332,9 @@ class cpu_t {
             }
             --sp;
             if (micro_stage_ == 2) {
-                bus.write(sp, static_cast<u8>(value >> 8));
+                // The write shares its machine cycle with the second
+                // decrement of the stack pointer.
+                bus.oam_bug_write(sp, static_cast<u8>(value >> 8));
                 ++micro_stage_;
             } else {
                 bus.write(sp, static_cast<u8>(value));
@@ -740,7 +1345,10 @@ class cpu_t {
 
         if ((opcode & 0xCF) == 0xC1) { // POP rr
             if (micro_stage_ == 1) {
-                micro_data_ = bus.read(sp);
+                // The read shares its machine cycle with the increment of the
+                // stack pointer. The DMG OAM corruption bug depends on that
+                // access.
+                micro_data_ = bus.oam_bug_read(sp);
                 ++micro_stage_;
                 return true;
             }
@@ -781,7 +1389,10 @@ class cpu_t {
             }
             const u8 first_read_stage = conditional ? 2 : 1;
             if (micro_stage_ == first_read_stage) {
-                micro_data_ = bus.read(sp);
+                // The read shares its machine cycle with the increment of the
+                // stack pointer. The DMG OAM corruption bug depends on that
+                // access.
+                micro_data_ = bus.oam_bug_read(sp);
                 ++micro_stage_;
                 return true;
             }
@@ -826,13 +1437,19 @@ class cpu_t {
                 return true;
             }
             if (micro_stage_ == 3) {
+                // The implied decrement of the stack pointer drives the
+                // address bus in the internal cycle of the instruction. The
+                // DMG OAM corruption bug depends on that access.
+                bus.oam_bug_idu(sp);
                 ++micro_stage_; // Internal call cycle.
                 return true;
             }
             const u16 return_address = static_cast<u16>(pc + (halt_bug ? 2 : 3));
             --sp;
             if (micro_stage_ == 4) {
-                bus.write(sp, static_cast<u8>(return_address >> 8));
+                // The write shares its machine cycle with the second
+                // decrement of the stack pointer.
+                bus.oam_bug_write(sp, static_cast<u8>(return_address >> 8));
                 ++micro_stage_;
             } else {
                 bus.write(sp, static_cast<u8>(return_address));
@@ -886,13 +1503,19 @@ class cpu_t {
 
         if ((opcode & 0xC7) == 0xC7) { // RST vector
             if (micro_stage_ == 1) {
+                // The implied decrement of the stack pointer drives the
+                // address bus in the internal cycle of the instruction. The
+                // DMG OAM corruption bug depends on that access.
+                bus.oam_bug_idu(sp);
                 ++micro_stage_; // Internal stack preparation cycle.
                 return true;
             }
             const u16 return_address = static_cast<u16>(pc + 1);
             --sp;
             if (micro_stage_ == 2) {
-                bus.write(sp, static_cast<u8>(return_address >> 8));
+                // The write shares its machine cycle with the second
+                // decrement of the stack pointer.
+                bus.oam_bug_write(sp, static_cast<u8>(return_address >> 8));
                 ++micro_stage_;
             } else {
                 bus.write(sp, static_cast<u8>(return_address));
@@ -970,10 +1593,11 @@ class cpu_t {
             mask = static_cast<u8>(mask << 1);
             vector += 8;
         }
-        bus.write(0xFF0F, static_cast<u8>(bus.interrupt_flags() & ~mask));
+        interrupt_mask_ = mask;
         ime = false;
         halted = false;
         interrupt_active_ = true;
+        interrupt_cancelled_ = false;
         interrupt_stage_ = 1;
         interrupt_vector_ = vector;
         cycles_until_next_op = 4;
@@ -1460,7 +2084,13 @@ class cpu_t {
     }
 
     template <r16 R> void DEC() noexcept {
-        write<R>(static_cast<u16>(read<R>() - 1));
+        const u16 before = read<R>();
+        write<R>(static_cast<u16>(before - 1));
+        // The 16-bit increment/decrement unit of the CPU drives the address
+        // bus during the second machine cycle of the instruction, even though
+        // the instruction performs no memory access of its own. The DMG OAM
+        // corruption bug depends on that access.
+        pending_idu_access_ = before;
 
         cycles_until_next_op += 2;
 
@@ -1629,7 +2259,13 @@ class cpu_t {
     }
 
     template <r16 R> void INC() noexcept {
-        write<R>(static_cast<u16>(read<R>() + 1));
+        const u16 before = read<R>();
+        write<R>(static_cast<u16>(before + 1));
+        // The 16-bit increment/decrement unit of the CPU drives the address
+        // bus during the second machine cycle of the instruction, even though
+        // the instruction performs no memory access of its own. The DMG OAM
+        // corruption bug depends on that access.
+        pending_idu_access_ = before;
 
         cycles_until_next_op += 2;
 

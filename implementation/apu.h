@@ -9,6 +9,22 @@ namespace gb {
 
 // DMG register and audio-clock model. Samples are signed, interleaved stereo
 // values at 48 kHz; a frontend may drain them with take_samples().
+//
+// The model follows the DMG sound hardware:
+//
+// * every sound register has a defined set of writable bits and a defined set
+//   of bits that read back as one (the unused bits),
+// * the length counters are loaded from their length register and from a
+//   trigger, and they are clocked by the frame sequencer while the channel's
+//   length enable is set,
+// * enabling the length counter during the first half of a length period
+//   clocks it immediately,
+// * the sweep of channel 1 has its own period and shift, works on a private
+//   copy of the frequency and overflows on a trigger and while the sweep timer
+//   runs,
+// * the noise channel has a 15 bit LFSR whose width can be switched to 7 bits,
+// * the wave channel can only read and write its RAM while it is disabled or in
+//   the cycle in which it reads a sample.
 class apu_t {
   public:
     using u8 = std::uint8_t;
@@ -20,19 +36,68 @@ class apu_t {
     [[nodiscard]] std::vector<std::int16_t> take_samples() noexcept;
 
   private:
+    // The sound registers NR10..NR44 at the index (address - 0xFF10) and the
+    // wave RAM at the index 0x20..0x2F.
     std::array<u8, 0x30> regs_{};
-    std::array<bool, 4> active_{};
-    std::array<unsigned, 4> phase_{};
+    // The length counters of the four channels. A counter that reached zero
+    // stays at zero until a trigger reloads it.
     std::array<unsigned, 4> length_{};
+    // The length data of the four length counters. It is kept apart from the
+    // registers because DMG hardware does not read it back and because it can
+    // be written while the APU is off.
+    std::array<u8, 4> length_data_{};
+    // Whether the length counter of a channel is enabled (NRx4 bit 6).
+    std::array<bool, 4> length_enabled_{};
+    // Whether a channel is producing sound.
+    std::array<bool, 4> active_{};
+    // The duty, wave and noise phase of the four channels.
+    std::array<unsigned, 4> phase_{};
+    // The envelope timer and the current volume of the three channels that
+    // have an envelope.
     std::array<unsigned, 4> envelope_timer_{};
     std::array<u8, 4> volume_{};
+    // The sweep timer of channel 1. It is a three bit counter that is clocked
+    // at 128 Hz by the frame sequencer and that is reloaded with the period of
+    // the sweep register. A period of zero counts eight steps.
+    unsigned sweep_timer_{};
+    // The private copy of the frequency of channel 1 that the sweep works on,
+    // the addend of the sweep and the addend of the last completed
+    // calculation. The addend is complemented while the sweep decreases the
+    // frequency, which is what the hardware does.
+    unsigned sweep_shadow_{};
+    unsigned sweep_addend_{};
+    unsigned sweep_completed_addend_{};
+    // The 4-bit sample the wave channel plays back, the number of T-cycles
+    // until it reads the next one, and whether the wave RAM can be accessed
+    // in the current cycle. The wave RAM of a running wave channel can only
+    // be read and written in the cycle in which the channel reads a sample.
+    unsigned wave_position_{};
+    unsigned wave_countdown_{};
+    // The number of T-cycles in which the wave RAM of a running wave channel
+    // can still be accessed after the channel has read a sample.
+    unsigned wave_accessible_{};
+    unsigned wave_window_{1};
+    bool wave_reset_{false};
+    int wave_phase_{};
+    // The frame sequencer: a divider of 8192 T-cycles and the step 0..7.
     unsigned frame_divider_{};
+    unsigned long long tick_count_{};
     unsigned frame_step_{};
     unsigned sample_phase_{};
     std::uint16_t noise_lfsr_{0x7FFF};
     std::vector<std::int16_t> samples_;
+
     [[nodiscard]] int channel_output(unsigned channel) const noexcept;
     void clock_frame_sequencer() noexcept;
+    void clock_length(unsigned channel) noexcept;
+    void load_length(unsigned channel, std::uint8_t value) noexcept;
+    void trigger_channel(unsigned channel) noexcept;
+    void sweep_calculate() noexcept;
+    void sweep_trigger() noexcept;
+    [[nodiscard]] unsigned sweep_frequency() const noexcept;
+    [[nodiscard]] unsigned wave_period(unsigned frequency) const noexcept;
+    void update_envelope(unsigned channel) noexcept;
+    [[nodiscard]] bool dac_enabled(unsigned channel) const noexcept;
 };
 } // namespace gb
 #endif

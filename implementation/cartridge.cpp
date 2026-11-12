@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -14,37 +16,46 @@ std::vector<std::uint8_t> read_save_file(const std::filesystem::path& path,
                                          const std::size_t expected_size) {
     std::error_code error;
     const auto size = std::filesystem::file_size(path, error);
-    if (error)
+    if (error) {
         throw std::runtime_error("unable to inspect cartridge save file: " + error.message());
-    if (size != expected_size)
+    }
+    if (size != expected_size) {
         throw std::runtime_error("cartridge save file has an unexpected size");
+    }
     std::ifstream input(path, std::ios::binary);
-    if (!input)
+    if (!input) {
         throw std::runtime_error("unable to open cartridge save file");
+    }
     std::vector<std::uint8_t> data(expected_size);
     input.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
-    if (!input || input.peek() != std::char_traits<char>::eof())
+    if (!input || input.peek() != std::char_traits<char>::eof()) {
         throw std::runtime_error("unable to read complete cartridge save file");
+    }
     return data;
 }
 
 bool save_exists(const std::filesystem::path& path) {
     std::error_code error;
     const bool exists = std::filesystem::exists(path, error);
-    if (error)
+    if (error) {
         throw std::runtime_error("unable to inspect cartridge save path: " + error.message());
+    }
     return exists;
 }
 
 std::size_t decode_rom_size(const cartridge_t::u8 code) {
-    if (code <= 8)
+    if (code <= 8) {
         return std::size_t{0x8000} << code;
-    if (code == 0x52)
+    }
+    if (code == 0x52) {
         return std::size_t{72} * 0x4000;
-    if (code == 0x53)
+    }
+    if (code == 0x53) {
         return std::size_t{80} * 0x4000;
-    if (code == 0x54)
+    }
+    if (code == 0x54) {
         return std::size_t{96} * 0x4000;
+    }
     throw std::runtime_error("unsupported cartridge ROM size code");
 }
 
@@ -75,55 +86,62 @@ class banked_cartridge : public cartridge_t {
 
     banked_cartridge(std::vector<u8> data, header metadata)
         : rom(std::move(data)), ram(metadata.ram_size), info(std::move(metadata)) {
-        if (rom.size() < info.rom_size)
+        if (rom.size() < info.rom_size) {
             rom.resize(info.rom_size, 0xFF);
+        }
     }
 
     [[nodiscard]] u8 rom_byte(const std::size_t bank, const u16 offset) const noexcept {
         const auto bank_count = rom.size() / 0x4000;
-        if (bank_count == 0)
+        if (bank_count == 0) {
             return 0xFF;
-        const auto index = (bank % bank_count) * 0x4000 + offset;
-        return index < rom.size() ? rom[index] : 0xFF;
+        }
+        const auto index = ((bank % bank_count) * 0x4000) + offset;
+        return index < rom.size() ? rom.at(index) : 0xFF;
     }
 
     [[nodiscard]] u8 ram_byte(const std::size_t index) const noexcept {
-        return index < ram.size() ? ram[index] : 0xFF;
+        return index < ram.size() ? ram.at(index) : 0xFF;
     }
 
     void set_ram_byte(const std::size_t index, const u8 value) noexcept {
-        if (index < ram.size())
-            ram[index] = value;
+        if (index < ram.size()) {
+            ram.at(index) = value;
+        }
     }
 
     [[nodiscard]] u8 debug_read_ram(const std::size_t offset) const noexcept override {
-        return offset < ram.size() ? ram[offset] : 0xFF;
+        return offset < ram.size() ? ram.at(offset) : 0xFF;
     }
 
-  public:
     [[nodiscard]] const header& metadata() const noexcept override {
         return info;
     }
     void load_save(const std::filesystem::path& path) override {
-        if (!info.battery || ram.empty())
+        if (!info.battery || ram.empty()) {
             return;
-        if (!save_exists(path))
+        }
+        if (!save_exists(path)) {
             return;
+        }
         const auto data = read_save_file(path, ram.size());
-        std::copy(data.begin(), data.end(), ram.begin());
+        std::ranges::copy(data, ram.begin());
     }
     void save(const std::filesystem::path& path) const override {
-        if (!info.battery || ram.empty())
+        if (!info.battery || ram.empty()) {
             return;
+        }
         const auto temporary = path.string() + ".tmp";
         std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-        if (!output)
+        if (!output) {
             throw std::runtime_error("unable to open cartridge save file");
+        }
         output.write(reinterpret_cast<const char*>(ram.data()),
                      static_cast<std::streamsize>(ram.size()));
         output.flush();
-        if (!output)
+        if (!output) {
             throw std::runtime_error("unable to write cartridge save file");
+        }
         output.close();
         std::error_code error;
         std::filesystem::rename(temporary, path, error);
@@ -144,61 +162,105 @@ class rom_only final : public banked_cartridge {
     explicit rom_only(std::vector<u8> data, header metadata)
         : banked_cartridge(std::move(data), std::move(metadata)) {}
     [[nodiscard]] u8 read(const u16 address) const noexcept override {
-        if (address < 0x4000)
+        if (address < 0x4000) {
             return rom_byte(0, address);
-        if (address < 0x8000)
+        }
+        if (address < 0x8000) {
             return rom_byte(1, address - 0x4000);
-        if (address >= 0xA000 && address < 0xC000)
+        }
+        if (address >= 0xA000 && address < 0xC000) {
             return ram_byte(address - 0xA000);
+        }
         return 0xFF;
     }
     void write(const u16 address, const u8 value) noexcept override {
-        if (address >= 0xA000 && address < 0xC000)
+        if (address >= 0xA000 && address < 0xC000) {
             set_ram_byte(address - 0xA000, value);
+        }
     }
 };
 
 class mbc1 final : public banked_cartridge {
-    u8 rom_bank{1};
-    u8 bank_high{};
-    bool ram_mode{};
-    bool ram_enabled{};
+    u8 rom_bank_{1};
+    u8 bank_high_{};
+    bool ram_mode_{};
+    bool ram_enabled_{};
+    bool multicart_{};
+    bool mbc1m_upper_bank0_{};
 
   public:
-    using banked_cartridge::banked_cartridge;
+    mbc1(std::vector<u8> data, header metadata, const bool multicart = false)
+        : banked_cartridge(std::move(data), std::move(metadata)), multicart_(multicart) {}
+
     [[nodiscard]] std::size_t selected_rom_bank(const bool lower) const noexcept {
-        if (lower) {
-            return ram_mode ? static_cast<std::size_t>(bank_high) << 5 : 0;
+        if (multicart_) {
+            // MBC1M: 2-bit outer bank (4000-5FFF) selects a 256KB region; 4-bit inner
+            // bank (2000-3FFF, bits 0-3) selects a 16KB bank within that region.
+            // Banking mode affects 0000-3FFF like MBC1 (mode 0: bank 0, mode 1:
+            // region base). Mooneye multicart_rom_8Mb shows bit 4 of the 2000-3FFF
+            // write disables the 4000-7FFF inner-bank-zero quirk for MBC1M, allowing
+            // bank 0 within the selected region.
+            const auto region = static_cast<std::size_t>(bank_high_ & 0x03u) << 4u;
+            if (lower) {
+                return ram_mode_ ? region : 0;
+            }
+            auto bank = region | static_cast<std::size_t>(rom_bank_ & 0x0Fu);
+            if ((bank & 0x0Fu) == 0 && !mbc1m_upper_bank0_) {
+                ++bank;
+            }
+            return bank;
         }
-        auto bank =
-            static_cast<std::size_t>(rom_bank & 0x1F) | (static_cast<std::size_t>(bank_high) << 5);
-        return (bank & 0x1F) == 0 ? bank + 1 : bank;
+        if (lower) {
+            return ram_mode_ ? static_cast<std::size_t>(bank_high_) << 5u : 0;
+        }
+        auto bank = static_cast<std::size_t>(rom_bank_ & 0x1Fu) |
+                    (static_cast<std::size_t>(bank_high_) << 5u);
+        if ((bank & 0x1Fu) == 0) {
+            ++bank;
+        }
+        return bank;
+    }
+    [[nodiscard]] unsigned current_rom_bank() const noexcept override {
+        return static_cast<unsigned>(selected_rom_bank(false));
+    }
+    [[nodiscard]] unsigned current_ram_bank() const noexcept override {
+        const auto bank_count = ram.size() / 0x2000;
+        if (!ram_mode_ || bank_count == 0) {
+            return 0;
+        }
+        return static_cast<unsigned>((bank_high_ & 0x03u) % bank_count);
     }
     [[nodiscard]] u8 read(const u16 address) const noexcept override {
-        if (address < 0x4000)
+
+        if (address < 0x4000) {
             return rom_byte(selected_rom_bank(true), address);
-        if (address < 0x8000)
+        }
+        if (address < 0x8000) {
             return rom_byte(selected_rom_bank(false), address - 0x4000);
-        if (address >= 0xA000 && address < 0xC000 && ram_enabled && !ram.empty()) {
+        }
+        if (address >= 0xA000 && address < 0xC000 && ram_enabled_ && !ram.empty()) {
             const auto bank_count = ram.size() / 0x2000;
-            const auto bank = (ram_mode && bank_count > 0) ? (bank_high & 3) % bank_count : 0;
-            return ram_byte(static_cast<std::size_t>(bank) * 0x2000 + address - 0xA000);
+            const auto bank = (ram_mode_ && bank_count > 0) ? (bank_high_ & 0x03u) % bank_count : 0;
+            return ram_byte((static_cast<std::size_t>(bank) * 0x2000) + address - 0xA000);
         }
         return 0xFF;
     }
     void write(const u16 address, const u8 value) noexcept override {
-        if (address < 0x2000)
-            ram_enabled = (value & 0x0F) == 0x0A;
-        else if (address < 0x4000)
-            rom_bank = value & 0x1F;
-        else if (address < 0x6000)
-            bank_high = value & 3;
-        else if (address < 0x8000)
-            ram_mode = (value & 1) != 0;
-        else if (address >= 0xA000 && address < 0xC000 && ram_enabled && !ram.empty()) {
+        if (address < 0x2000) {
+            ram_enabled_ = (static_cast<unsigned>(value) & 0x0Fu) == 0x0A;
+        } else if (address < 0x4000) {
+            rom_bank_ = multicart_ ? static_cast<u8>(static_cast<unsigned>(value) & 0x0Fu)
+                                   : static_cast<u8>(static_cast<unsigned>(value) & 0x1Fu);
+            mbc1m_upper_bank0_ = (static_cast<unsigned>(value) & 0x10u) != 0;
+            // Zero-quirk is applied at read time so MBC1M can optionally allow bank 0.
+        } else if (address < 0x6000) {
+            bank_high_ = static_cast<u8>(static_cast<unsigned>(value) & 0x03u);
+        } else if (address < 0x8000) {
+            ram_mode_ = (static_cast<unsigned>(value) & 0x01u) != 0;
+        } else if (address >= 0xA000 && address < 0xC000 && ram_enabled_ && !ram.empty()) {
             const auto bank_count = ram.size() / 0x2000;
-            const auto bank = (ram_mode && bank_count > 0) ? (bank_high & 3) % bank_count : 0;
-            set_ram_byte(static_cast<std::size_t>(bank) * 0x2000 + address - 0xA000, value);
+            const auto bank = (ram_mode_ && bank_count > 0) ? (bank_high_ & 0x03u) % bank_count : 0;
+            set_ram_byte((static_cast<std::size_t>(bank) * 0x2000) + address - 0xA000, value);
         }
     }
 };
@@ -211,50 +273,77 @@ class mbc2 final : public banked_cartridge {
   public:
     mbc2(std::vector<u8> data, header metadata)
         : banked_cartridge(std::move(data), std::move(metadata)) {}
+    [[nodiscard]] unsigned current_rom_bank() const noexcept override {
+        return rom_bank;
+    }
     [[nodiscard]] u8 read(const u16 address) const noexcept override {
-        if (address < 0x4000)
+        if (address < 0x4000) {
             return rom_byte(0, address);
-        if (address < 0x8000)
+        }
+        if (address < 0x8000) {
             return rom_byte(rom_bank, address - 0x4000);
+        }
         if (address >= 0xA000 && address < 0xC000 && ram_enabled) {
-            return static_cast<u8>(internal_ram_[(address - 0xA000) & 0x01FF] | 0xF0);
+            return static_cast<u8>(
+                (static_cast<unsigned>(internal_ram_.at((address - 0xA000u) & 0x01FFu)) | 0xF0u));
         }
         return 0xFF;
     }
     void write(const u16 address, const u8 value) noexcept override {
         if (address < 0x4000) {
-            if ((address & 0x0100) == 0) {
-                ram_enabled = (value & 0x0F) == 0x0A;
+            if ((static_cast<unsigned>(address) & 0x0100u) == 0) {
+                ram_enabled = (static_cast<unsigned>(value) & 0x0Fu) == 0x0A;
             } else {
-                rom_bank = static_cast<u8>(value & 0x0F);
-                if (rom_bank == 0)
+                rom_bank = static_cast<u8>(static_cast<unsigned>(value) & 0x0Fu);
+                if (rom_bank == 0) {
                     rom_bank = 1;
+                }
             }
         } else if (address >= 0xA000 && address < 0xC000 && ram_enabled) {
-            internal_ram_[(address - 0xA000) & 0x01FF] = static_cast<u8>(value & 0x0F);
+            internal_ram_.at((address - 0xA000u) & 0x01FFu) =
+                static_cast<u8>(static_cast<unsigned>(value) & 0x0Fu);
         }
     }
     [[nodiscard]] u8 debug_read_ram(const std::size_t offset) const noexcept override {
-        return offset < internal_ram_.size() ? internal_ram_[offset] : 0xFF;
+        return offset < internal_ram_.size() ? internal_ram_.at(offset) : 0xFF;
     }
     void load_save(const std::filesystem::path& path) override {
-        if (!info.battery)
+        if (!info.battery) {
             return;
-        if (!save_exists(path))
+        }
+        if (!save_exists(path)) {
             return;
+        }
         const auto data = read_save_file(path, internal_ram_.size());
-        std::copy(data.begin(), data.end(), internal_ram_.begin());
+        std::ranges::copy(data, internal_ram_.begin());
     }
     void save(const std::filesystem::path& path) const override {
-        if (!info.battery)
+        if (!info.battery) {
             return;
-        std::ofstream output(path, std::ios::binary | std::ios::trunc);
-        if (!output)
+        }
+        const auto temporary = path.string() + ".tmp";
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        if (!output) {
             throw std::runtime_error("unable to open cartridge save file");
+        }
         output.write(reinterpret_cast<const char*>(internal_ram_.data()),
                      static_cast<std::streamsize>(internal_ram_.size()));
-        if (!output)
+        output.flush();
+        if (!output) {
             throw std::runtime_error("unable to write cartridge save file");
+        }
+        output.close();
+        std::error_code error;
+        std::filesystem::rename(temporary, path, error);
+        if (error) {
+            std::filesystem::remove(path, error);
+            error.clear();
+            std::filesystem::rename(temporary, path, error);
+        }
+        if (error) {
+            std::filesystem::remove(temporary);
+            throw std::runtime_error("unable to replace cartridge save file");
+        }
     }
 };
 
@@ -275,56 +364,81 @@ class mbc3 final : public banked_cartridge {
     }
 
     void advance_seconds(const std::uint64_t seconds) noexcept {
-        if ((rtc[4] & 0x40) != 0)
+        if ((rtc.at(4) & 0x40u) != 0) {
             return;
-        for (std::uint64_t i = 0; i < seconds; ++i) {
-            if (++rtc[0] < 60)
-                continue;
-            rtc[0] = 0;
-            if (++rtc[1] < 60)
-                continue;
-            rtc[1] = 0;
-            if (++rtc[2] < 24)
-                continue;
-            rtc[2] = 0;
-            const unsigned days =
-                static_cast<unsigned>(rtc[3]) | ((static_cast<unsigned>(rtc[4]) & 1u) << 8);
-            const unsigned next_days = days + 1;
-            rtc[3] = static_cast<u8>(next_days & 0xFF);
-            if (next_days > 0x1FF)
-                rtc[4] = static_cast<u8>((rtc[4] & 0x40) | 0x80);
-            else
-                rtc[4] = static_cast<u8>((rtc[4] & 0xC0) | ((next_days >> 8) & 1));
+        }
+        // O(1) equivalent of the previous per-second cascade. Day counter bit9
+        // overflow sets DH.carry and continues; excess days wrap modulo 512.
+        const unsigned days =
+            static_cast<unsigned>(rtc.at(3)) | ((static_cast<unsigned>(rtc.at(4)) & 1u) << 8u);
+        const unsigned seconds_today = static_cast<unsigned>(rtc.at(0)) +
+                                       (static_cast<unsigned>(rtc.at(1)) * 60u) +
+                                       (static_cast<unsigned>(rtc.at(2)) * 3600u);
+        const std::uint64_t elapsed_days = seconds / 86'400;
+        const auto remaining_seconds = static_cast<unsigned>(seconds % 86'400);
+        const unsigned summed_seconds = seconds_today + remaining_seconds;
+        const std::uint64_t day_carry = summed_seconds / 86'400u;
+        const unsigned next_seconds = summed_seconds % 86'400u;
+        const std::uint64_t next_days = static_cast<std::uint64_t>(days) + elapsed_days + day_carry;
+        rtc.at(0) = static_cast<u8>(next_seconds % 60);
+        rtc.at(1) = static_cast<u8>((next_seconds / 60) % 60);
+        rtc.at(2) = static_cast<u8>(next_seconds / 3600);
+        if (next_days > 0x1FF) {
+            const auto wrapped = static_cast<unsigned>(next_days & 0x1FFu);
+            rtc.at(3) = static_cast<u8>(wrapped & 0xFFu);
+            rtc.at(4) = static_cast<u8>((static_cast<unsigned>(rtc.at(4)) & 0x40u) | 0x80u |
+                                        ((wrapped >> 8u) & 1u));
+        } else {
+            rtc.at(3) = static_cast<u8>(next_days & 0xFFu);
+            rtc.at(4) = static_cast<u8>((rtc.at(4) & 0xC0u) | ((next_days >> 8u) & 1u));
         }
     }
 
   public:
     using banked_cartridge::banked_cartridge;
+    [[nodiscard]] unsigned current_rom_bank() const noexcept override {
+        return rom_bank ? rom_bank : 1;
+    }
+    [[nodiscard]] unsigned current_ram_bank() const noexcept override {
+        if (ram_select > 3) {
+            return ram_select; // an RTC register is mapped instead of RAM
+        }
+        const auto bank_count = ram.size() / 0x2000;
+        return bank_count > 0 ? static_cast<unsigned>(ram_select % bank_count) : 0;
+    }
     [[nodiscard]] u8 read(const u16 address) const noexcept override {
-        if (address < 0x4000)
+        if (address < 0x4000) {
             return rom_byte(0, address);
-        if (address < 0x8000)
+        }
+        if (address < 0x8000) {
             return rom_byte(rom_bank ? rom_bank : 1, address - 0x4000);
+        }
         if (address >= 0xA000 && address < 0xC000 && ram_enabled) {
             if (ram_select <= 3) {
                 const auto bank_count = ram.size() / 0x2000;
                 const auto bank = bank_count > 0 ? (ram_select % bank_count) : 0;
-                return ram_byte(static_cast<std::size_t>(bank) * 0x2000 + address - 0xA000);
+                return ram_byte((static_cast<std::size_t>(bank) * 0x2000) + address - 0xA000);
             }
             if (ram_select >= 0x08 && ram_select <= 0x0C) {
-                return (latched ? latched_rtc : rtc)[ram_select - 0x08];
+                return (latched ? latched_rtc : rtc).at(ram_select - 0x08);
             }
         }
         return 0xFF;
     }
     void write(const u16 address, const u8 value) noexcept override {
-        if (address < 0x2000)
-            ram_enabled = (value & 0x0F) == 0x0A;
-        else if (address < 0x4000)
-            rom_bank = value & 0x7F;
-        else if (address < 0x6000)
-            ram_select = value;
-        else if (address < 0x8000) {
+        if (address < 0x2000) {
+            {
+                ram_enabled = (static_cast<unsigned>(value) & 0x0Fu) == 0x0A;
+            }
+        } else if (address < 0x4000) {
+            {
+                rom_bank = static_cast<unsigned>(value) & 0x7Fu;
+            }
+        } else if (address < 0x6000) {
+            {
+                ram_select = value;
+            }
+        } else if (address < 0x8000) {
             if (latch_state == 0 && value == 1) {
                 latched_rtc = rtc;
                 latched = true;
@@ -334,24 +448,23 @@ class mbc3 final : public banked_cartridge {
             if (ram_select <= 3) {
                 const auto bank_count = ram.size() / 0x2000;
                 const auto bank = bank_count > 0 ? (ram_select % bank_count) : 0;
-                set_ram_byte(static_cast<std::size_t>(bank) * 0x2000 + address - 0xA000,
-                             value);
+                set_ram_byte((static_cast<std::size_t>(bank) * 0x2000) + address - 0xA000, value);
             } else if (ram_select >= 0x08 && ram_select <= 0x0C) {
                 switch (ram_select) {
                 case 0x08:
-                    rtc[0] = static_cast<u8>(value % 60);
+                    rtc.at(0) = static_cast<u8>(value % 60);
                     break;
                 case 0x09:
-                    rtc[1] = static_cast<u8>(value % 60);
+                    rtc.at(1) = static_cast<u8>(value % 60);
                     break;
                 case 0x0A:
-                    rtc[2] = static_cast<u8>(value % 24);
+                    rtc.at(2) = static_cast<u8>(value % 24);
                     break;
                 case 0x0B:
-                    rtc[3] = value;
+                    rtc.at(3) = value;
                     break;
                 case 0x0C:
-                    rtc[4] = static_cast<u8>(value & 0xC1);
+                    rtc.at(4) = static_cast<u8>(static_cast<unsigned>(value) & 0xC1u);
                     break;
                 default:
                     break;
@@ -360,18 +473,21 @@ class mbc3 final : public banked_cartridge {
         }
     }
     void tick() noexcept override {
-        if ((rtc[4] & 0x40) != 0)
+        if ((rtc.at(4) & 0x40u) != 0) {
             return;
+        }
         if (++rtc_cycles >= 4'194'304) {
             rtc_cycles = 0;
             advance_seconds(1);
         }
     }
     void load_save(const std::filesystem::path& path) override {
-        if (!info.battery)
+        if (!info.battery) {
             return;
-        if (!save_exists(path))
+        }
+        if (!save_exists(path)) {
             return;
+        }
         const auto data = read_save_file(path, ram.size() + rtc.size() + sizeof(std::uint64_t));
         std::copy_n(data.begin(), ram.size(), ram.begin());
         std::copy_n(data.begin() + static_cast<std::ptrdiff_t>(ram.size()), rtc.size(),
@@ -380,20 +496,24 @@ class mbc3 final : public banked_cartridge {
         std::copy_n(data.end() - static_cast<std::ptrdiff_t>(timestamp.size()), timestamp.size(),
                     timestamp.begin());
         std::uint64_t saved = 0;
-        for (unsigned i = 0; i < timestamp.size(); ++i)
-            saved |= static_cast<std::uint64_t>(timestamp[i]) << (i * 8);
+        for (unsigned i = 0; i < timestamp.size(); ++i) {
+            saved |= static_cast<std::uint64_t>(timestamp.at(i)) << (i * 8);
+        }
         const auto now = wall_seconds();
-        if (now > saved)
+        if (now > saved) {
             advance_seconds(now - saved);
+        }
         latched_rtc = rtc;
     }
     void save(const std::filesystem::path& path) const override {
-        if (!info.battery)
+        if (!info.battery) {
             return;
+        }
         const auto temporary = path.string() + ".tmp";
         std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-        if (!output)
+        if (!output) {
             throw std::runtime_error("unable to open cartridge save file");
+        }
         if (!ram.empty()) {
             output.write(reinterpret_cast<const char*>(ram.data()),
                          static_cast<std::streamsize>(ram.size()));
@@ -406,8 +526,9 @@ class mbc3 final : public banked_cartridge {
             output.write(reinterpret_cast<const char*>(&byte), 1);
         }
         output.flush();
-        if (!output)
+        if (!output) {
             throw std::runtime_error("unable to write cartridge save file");
+        }
         output.close();
         std::error_code error;
         std::filesystem::rename(temporary, path, error);
@@ -431,70 +552,100 @@ class mbc5 final : public banked_cartridge {
 
   public:
     using banked_cartridge::banked_cartridge;
+    [[nodiscard]] unsigned current_rom_bank() const noexcept override {
+        return rom_bank;
+    }
+    [[nodiscard]] unsigned current_ram_bank() const noexcept override {
+        return ram_bank & (info.type >= 0x1C ? 0x07u : 0x0Fu);
+    }
     [[nodiscard]] u8 read(const u16 address) const noexcept override {
-        if (address < 0x4000)
+        if (address < 0x4000) {
             return rom_byte(0, address);
-        if (address < 0x8000)
+        }
+        if (address < 0x8000) {
             return rom_byte(rom_bank, address - 0x4000);
-        if (address >= 0xA000 && address < 0xC000 && ram_enabled)
-            return ram_byte(static_cast<std::size_t>(ram_bank & (info.type >= 0x1C ? 0x07 : 0x0F)) *
-                                0x2000 +
-                            address - 0xA000);
+        }
+        if (address >= 0xA000 && address < 0xC000 && ram_enabled) {
+            return ram_byte(
+                (static_cast<std::size_t>(static_cast<unsigned>(ram_bank) &
+                                          (info.type >= 0x1C ? 0x07u : 0x0Fu)) *
+                 0x2000) +
+                address - 0xA000);
+        }
         return 0xFF;
     }
     void write(const u16 address, const u8 value) noexcept override {
-        if (address < 0x2000)
-            ram_enabled = (value & 0x0F) == 0x0A;
-        else if (address < 0x3000)
-            rom_bank = (rom_bank & 0x100) | value;
-        else if (address < 0x4000)
-            rom_bank = (rom_bank & 0xFF) | ((value & 1) << 8);
-        else if (address < 0x6000) {
+        if (address < 0x2000) {
+            {
+                ram_enabled = (static_cast<unsigned>(value) & 0x0Fu) == 0x0A;
+            }
+        } else if (address < 0x3000) {
+            {
+                rom_bank = (rom_bank & 0x100u) | static_cast<unsigned>(value);
+            }
+        } else if (address < 0x4000) {
+            {
+                rom_bank = (rom_bank & 0xFFu) | ((static_cast<unsigned>(value) & 1u) << 8u);
+            }
+        } else if (address < 0x6000) {
             if (info.type >= 0x1C) {
-                rumble_enabled = (value & 0x08) != 0;
-                ram_bank = value & 0x07;
-            } else
-                ram_bank = value & 0x0F;
-        } else if (address >= 0xA000 && address < 0xC000 && ram_enabled)
-            set_ram_byte(static_cast<std::size_t>(ram_bank) * 0x2000 + address - 0xA000, value);
+                rumble_enabled = (static_cast<unsigned>(value) & 0x08u) != 0;
+                ram_bank = static_cast<unsigned>(value) & 0x07u;
+            } else {
+                {
+                    ram_bank = static_cast<unsigned>(value) & 0x0Fu;
+                }
+            }
+        } else if (address >= 0xA000 && address < 0xC000 && ram_enabled) {
+            {
+                set_ram_byte((static_cast<std::size_t>(ram_bank) * 0x2000) + address - 0xA000,
+                             value);
+            }
+        }
     }
 };
 
 std::unique_ptr<cartridge_t> make_cartridge(std::vector<cartridge_t::u8> rom) {
-    if (rom.size() < 0x150)
+    if (rom.size() < 0x150) {
         throw std::runtime_error("cartridge ROM is too small");
+    }
     cartridge_t::header metadata;
-    for (std::size_t i = 0x134; i < 0x144 && rom[i]; ++i)
-        metadata.title += static_cast<char>(rom[i]);
-    metadata.type = rom[0x147];
+    for (std::size_t i = 0x134; i < 0x144 && rom.at(i); ++i) {
+        metadata.title += static_cast<char>(rom.at(i));
+    }
+    metadata.type = rom.at(0x147);
     // 0x80 supports both DMG and CGB; only 0xC0 requires CGB hardware.
-    metadata.cgb_only = rom[0x143] == 0xC0;
-    metadata.rom_size = decode_rom_size(rom[0x148]);
-    metadata.ram_size = decode_ram_size(rom[0x149]);
+    metadata.cgb_only = rom.at(0x143) == 0xC0;
+    metadata.rom_size = decode_rom_size(rom.at(0x148));
+    metadata.ram_size = decode_ram_size(rom.at(0x149));
     cartridge_t::u8 header_checksum = 0;
-    for (std::size_t address = 0x134; address <= 0x14C; ++address)
-        header_checksum = static_cast<cartridge_t::u8>(header_checksum - rom[address] - 1);
-    metadata.header_checksum_valid = header_checksum == rom[0x14D];
+    for (std::size_t address = 0x134; address <= 0x14C; ++address) {
+        header_checksum = static_cast<cartridge_t::u8>(header_checksum - rom.at(address) - 1);
+    }
+    metadata.header_checksum_valid = header_checksum == rom.at(0x14D);
     std::uint16_t global_checksum = 0;
     for (std::size_t address = 0; address < rom.size(); ++address) {
-        if (address == 0x14E || address == 0x14F)
+        if (address == 0x14E || address == 0x14F) {
             continue;
-        global_checksum = static_cast<std::uint16_t>(global_checksum + rom[address]);
+        }
+        global_checksum = static_cast<std::uint16_t>(global_checksum + rom.at(address));
     }
     metadata.global_checksum_valid =
-        global_checksum == static_cast<std::uint16_t>((rom[0x14E] << 8) | rom[0x14F]);
+        global_checksum == static_cast<std::uint16_t>((static_cast<unsigned>(rom.at(0x14E)) << 8u) |
+                                                      static_cast<unsigned>(rom.at(0x14F)));
     metadata.rom_size_valid = rom.size() >= metadata.rom_size;
-    if (metadata.type == 0x05 || metadata.type == 0x06)
+    if (metadata.type == 0x05 || metadata.type == 0x06) {
         metadata.ram_size = 512;
-    const bool type_has_ram = (metadata.type == 0x02 || metadata.type == 0x03 ||
-                               metadata.type == 0x08 || metadata.type == 0x09 ||
-                               metadata.type == 0x0C || metadata.type == 0x0D ||
-                               metadata.type == 0x10 || metadata.type == 0x12 ||
-                               metadata.type == 0x13 || metadata.type == 0x1A ||
-                               metadata.type == 0x1B || metadata.type == 0x1D ||
-                               metadata.type == 0x1E || metadata.type == 0xFF);
-    if (type_has_ram && metadata.ram_size == 0)
+    }
+    const bool type_has_ram =
+        (metadata.type == 0x02 || metadata.type == 0x03 || metadata.type == 0x08 ||
+         metadata.type == 0x09 || metadata.type == 0x0C || metadata.type == 0x0D ||
+         metadata.type == 0x10 || metadata.type == 0x12 || metadata.type == 0x13 ||
+         metadata.type == 0x1A || metadata.type == 0x1B || metadata.type == 0x1D ||
+         metadata.type == 0x1E || metadata.type == 0xFF);
+    if (type_has_ram && metadata.ram_size == 0) {
         metadata.ram_size = 0x2000;
+    }
 
     metadata.battery = metadata.type == 0x03 || metadata.type == 0x06 || metadata.type == 0x09 ||
                        metadata.type == 0x0D || metadata.type == 0x0F || metadata.type == 0x10 ||
@@ -506,8 +657,17 @@ std::unique_ptr<cartridge_t> make_cartridge(std::vector<cartridge_t::u8> rom) {
         return std::make_unique<rom_only>(std::move(rom), metadata);
     case 0x01:
     case 0x02:
-    case 0x03:
-        return std::make_unique<mbc1>(std::move(rom), metadata);
+    case 0x03: {
+        bool multicart = false;
+        if (rom.size() >= 0x100000 && rom.size() >= 0x40134) {
+            const auto same_logo = [&](const std::size_t base) {
+                return std::equal(rom.begin() + 0x0104, rom.begin() + 0x0134,
+                                  rom.begin() + static_cast<std::ptrdiff_t>(base + 0x0104));
+            };
+            multicart = same_logo(0x40000) && (rom.size() < 0x80134 || same_logo(0x80000));
+        }
+        return std::make_unique<mbc1>(std::move(rom), metadata, multicart);
+    }
     case 0x05:
     case 0x06:
         return std::make_unique<mbc2>(std::move(rom), metadata);
@@ -530,13 +690,14 @@ std::unique_ptr<cartridge_t> make_cartridge(std::vector<cartridge_t::u8> rom) {
 }
 } // namespace
 
-void cartridge_t::load_save(const std::filesystem::path&) {}
-void cartridge_t::save(const std::filesystem::path&) const {}
+void cartridge_t::load_save(const std::filesystem::path& /*path*/) {}
+void cartridge_t::save(const std::filesystem::path& /*path*/) const {}
 
 std::unique_ptr<cartridge_t> cartridge_t::from_file(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary);
-    if (!input)
+    if (!input) {
         throw std::runtime_error("unable to open cartridge ROM");
+    }
     std::vector<u8> data((std::istreambuf_iterator<char>(input)), {});
     return from_bytes(std::move(data));
 }

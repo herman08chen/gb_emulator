@@ -34,6 +34,14 @@ class cartridge_t {
         (void)offset;
         return 0xFF;
     }
+    // Debugger display: 16KB ROM bank currently mapped at 0x4000-0x7FFF.
+    [[nodiscard]] virtual unsigned current_rom_bank() const noexcept {
+        return 1;
+    }
+    // Debugger display: external RAM bank currently mapped at 0xA000-0xBFFF.
+    [[nodiscard]] virtual unsigned current_ram_bank() const noexcept {
+        return 0;
+    }
     virtual void tick() noexcept {}
     virtual void load_save(const std::filesystem::path& path);
     virtual void save(const std::filesystem::path& path) const;

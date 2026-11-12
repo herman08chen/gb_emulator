@@ -28,17 +28,28 @@ class ppu_t {
     void clear_frame_ready() noexcept {
         frame_ready_ = false;
     }
+    [[nodiscard]] unsigned dot() const noexcept {
+        return dot_;
+    }
+    // Row of OAM that the PPU is currently scanning (0-19), or 0xFF when the
+    // PPU is not scanning OAM. The DMG OAM corruption bug depends on the row
+    // that is being read when the CPU accesses the bus.
+    [[nodiscard]] unsigned oam_scan_row() const noexcept {
+        return oam_scan_row_;
+    }
 
   private:
     memory_bus_t& bus_;
     framebuffer frame_{};
     unsigned dot_{};
+    unsigned oam_scan_row_{0xFF};
     unsigned mode3_end_{252};
     u8 window_line_{};
     bool frame_ready_{};
     u8 last_stat_signal_{};
     bool lyc_coincidence_{false};
     bool first_scanline_{false};
+    bool post_first_scanline_{false};
     bool lcd_enabled_{true};
 
     void render_scanline(u8 line) noexcept;

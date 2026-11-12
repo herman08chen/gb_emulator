@@ -1,5 +1,8 @@
 #include "emulator.h"
 
+#include <cstdio>
+#include <cstdlib>
+
 namespace gb {
 
 emulator_t::emulator_t() noexcept : bus_(), cpu_(bus_), ppu_(bus_) {}
@@ -36,13 +39,24 @@ void emulator_t::run_cycles(const cycles_t cycles) {
         // once at the end of each four-T-cycle machine cycle.
         bus_.tick();
         ppu_.tick();
-        if ((clock_cycles_ & 3u) == 3)
+        if ((clock_cycles_ & 3u) == 3) {
             cpu_.step();
+        }
     }
 }
 
 void emulator_t::run_frame() {
     run_cycles(70224);
+}
+
+emulator_t::cycles_t emulator_t::run_instruction(const cycles_t max_cycles) {
+    const cycles_t start = cpu_.instructions_retired();
+    cycles_t executed = 0;
+    while (cpu_.instructions_retired() == start && executed < max_cycles) {
+        run_cycles(1);
+        ++executed;
+    }
+    return executed;
 }
 
 emulator_t::run_result emulator_t::run_headless(const run_options& options) {
@@ -60,23 +74,32 @@ emulator_t::run_result emulator_t::run_headless(const run_options& options) {
             }
             if (state.b == 0x42 && state.c == 0x42 && state.d == 0x42 && state.e == 0x42 &&
                 state.h == 0x42 && state.l == 0x42) {
+                if (std::getenv("GB_MOONEYE_DEBUG")) {
+                    std::fprintf(stderr,
+                                 "MOONEYE_FAIL pc=%04X af=%02X%02X bc=%02X%02X de=%02X%02X hl=%02X%02X sp=%04X "
+                                 "ly=%02X stat=%02X lcdc=%02X lyc=%02X if=%02X ie=%02X div=%02X\n",
+                                 state.pc, state.a, state.f, state.b, state.c, state.d, state.e, state.h,
+                                 state.l, state.sp,
+                                 bus_.read(0xFF44), bus_.read(0xFF41), bus_.read(0xFF40), bus_.read(0xFF45),
+                                 bus_.read(0xFF0F), bus_.read(0xFFFF), bus_.read(0xFF04));
+                }
                 return run_result::fail;
             }
         }
         const auto output = bus_.take_serial_output();
-        if (output.empty())
+        if (output.empty()) {
             continue;
+        }
         headless_serial_ += output;
         if (options.serial_sink) {
-            for (const char value : output)
+            for (const char value : output) {
                 options.serial_sink(value);
+            }
         }
-        if (!options.pass_marker.empty() &&
-            headless_serial_.find(options.pass_marker) != std::string::npos) {
+        if (!options.pass_marker.empty() && headless_serial_.contains(options.pass_marker)) {
             return run_result::pass;
         }
-        if (!options.fail_marker.empty() &&
-            headless_serial_.find(options.fail_marker) != std::string::npos) {
+        if (!options.fail_marker.empty() && headless_serial_.contains(options.fail_marker)) {
             return run_result::fail;
         }
     }

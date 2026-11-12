@@ -29,9 +29,10 @@ static_assert(!std::is_move_constructible_v<gb::emulator_t>);
 static_assert(!std::is_move_assignable_v<gb::emulator_t>);
 
 void finish(cpu_t& cpu) {
-    do
+    cpu.step();
+    while (cpu.remaining_cycles() != 0) {
         cpu.step();
-    while (cpu.remaining_cycles() != 0);
+    }
 }
 
 void test_interrupt_priority_and_stack() {
@@ -46,7 +47,7 @@ void test_interrupt_priority_and_stack() {
     finish(cpu);
     finish(cpu);
     assert(cpu.snapshot().pc == 0x0050);
-    assert((bus.read(0xFF0F) & 0x04) == 0);
+    assert((static_cast<unsigned>(bus.read(0xFF0F)) & 0x04u) == 0);
     assert(bus.read_u16(cpu.snapshot().sp) == 0x0102);
 }
 
@@ -110,17 +111,19 @@ void test_timer_and_divider() {
     bus.write(0xFF06, 0x42);
     bus.write(0xFF05, 0xFF);
     bus.write(0xFF07, 0x05); // enabled, 16-cycle input
-    for (unsigned i = 0; i < 20; ++i)
+    for (unsigned i = 0; i < 20; ++i) {
         bus.tick();
+    }
     assert(bus.read(0xFF05) == 0x42);
-    assert((bus.read(0xFF0F) & 0x04) != 0);
+    assert((static_cast<unsigned>(bus.read(0xFF0F)) & 0x04u) != 0);
     bus.write(0xFF04, 0xFF);
     assert(bus.read(0xFF04) == 0);
 
     bus.write(0xFF05, 0);
     bus.write(0xFF07, 0x05);
-    for (unsigned i = 0; i < 8; ++i)
+    for (unsigned i = 0; i < 8; ++i) {
         bus.tick();
+    }
     const auto before_tac = bus.read(0xFF05);
     bus.write(0xFF07, 0);
     assert(bus.read(0xFF05) == static_cast<std::uint8_t>(before_tac + 1));
@@ -131,19 +134,21 @@ void test_timer_overflow_reload_phase() {
     bus.write(0xFF06, 0x42);
     bus.write(0xFF05, 0xFF);
     bus.write(0xFF07, 0x05); // Enabled, falling edge of divider bit 3 every 16 T-cycles.
-    for (unsigned cycle = 0; cycle < 16; ++cycle)
+    for (unsigned cycle = 0; cycle < 16; ++cycle) {
         bus.tick();
+    }
     assert(bus.read(0xFF05) == 0x00);
-    assert((bus.read(0xFF0F) & 0x04) == 0);
+    assert((static_cast<unsigned>(bus.read(0xFF0F)) & 0x04u) == 0);
 
-    for (unsigned cycle = 0; cycle < 3; ++cycle)
+    for (unsigned cycle = 0; cycle < 3; ++cycle) {
         bus.tick();
+    }
     assert(bus.read(0xFF05) == 0x00);
-    assert((bus.read(0xFF0F) & 0x04) == 0);
+    assert((static_cast<unsigned>(bus.read(0xFF0F)) & 0x04u) == 0);
 
     bus.tick();
     assert(bus.read(0xFF05) == 0x42);
-    assert((bus.read(0xFF0F) & 0x04) != 0);
+    assert((static_cast<unsigned>(bus.read(0xFF0F)) & 0x04u) != 0);
 }
 
 void test_timer_writes_during_reload_cycle() {
@@ -172,8 +177,9 @@ void test_timer_writes_during_reload_cycle() {
 
 void test_dma_and_cpu_restriction() {
     memory_bus_t bus;
-    for (unsigned i = 0; i < 0xA0; ++i)
+    for (unsigned i = 0; i < 0xA0; ++i) {
         bus.write(static_cast<std::uint16_t>(0xC000 + i), static_cast<std::uint8_t>(i));
+    }
     bus.write(0xFF46, 0xC0);
     assert(!bus.dma_active()); // DMA has a two-M-cycle startup delay.
     assert(bus.read(0xC000) == 0);
@@ -184,8 +190,9 @@ void test_dma_and_cpu_restriction() {
     bus.tick(4);
     assert(bus.dma_active());
     assert(bus.read(0xC000) == 0xFF);
-    for (unsigned i = 0; i < 0xA0 * 4 - 1; ++i)
+    for (unsigned i = 0; i < (0xA0 * 4) - 1; ++i) {
         bus.tick();
+    }
     assert(bus.dma_active());
     bus.tick();
     assert(!bus.dma_active());
@@ -209,7 +216,7 @@ void test_dma_restart_waits_for_startup_phase() {
     assert(bus.dma_active());
     bus.tick(); // The replacement transfer starts at the two-M-cycle boundary.
     assert(bus.dma_active());
-    bus.tick(0xA0 * 4 - 1);
+    bus.tick((0xA0 * 4) - 1);
     assert(bus.dma_active());
     bus.tick();
     assert(!bus.dma_active());
@@ -244,17 +251,18 @@ void test_joypad_and_serial() {
     memory_bus_t bus;
     bus.write(0xFF00, 0x10); // select button keys
     bus.set_button(memory_bus_t::button::a, true);
-    assert((bus.read(0xFF00) & 0x01) == 0);
-    assert((bus.read(0xFF0F) & 0x10) != 0);
+    assert((static_cast<unsigned>(bus.read(0xFF00)) & 0x01u) == 0);
+    assert((static_cast<unsigned>(bus.read(0xFF0F)) & 0x10u) != 0);
     bus.write(0xFF01, 'X');
     bus.write(0xFF02, 0x81);
     assert(bus.take_serial_output().empty());
-    for (unsigned i = 0; i < 4095; ++i)
+    for (unsigned i = 0; i < 4095; ++i) {
         bus.tick();
+    }
     assert(bus.take_serial_output().empty());
     bus.tick();
     assert(bus.take_serial_output() == "X");
-    assert((bus.read(0xFF0F) & 0x08) != 0);
+    assert((static_cast<unsigned>(bus.read(0xFF0F)) & 0x08u) != 0);
 }
 } // namespace
 

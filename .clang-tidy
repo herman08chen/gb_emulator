@@ -1,18 +1,56 @@
+# C++ Core Guidelines-aligned checks, tuned for emulator hardware code.
+# Intentional exceptions (documented in docs/cpp-core-guidelines-compliance.md):
+# - magic numbers: hardware register addresses/bit masks are domain constants.
+# - narrowing/implicit conversions: pervasive fixed-width register arithmetic;
+#   changes require careful proof to avoid altering emulation behavior.
+# - pro-bounds-constant-array-index / pointer arithmetic: bounded by hardware
+#   address spaces and fixed arrays; reviewed case-by-case.
+# - macro-usage: limited; checked where present.
 Checks: >-
   -*,
   bugprone-*,
   performance-*,
-  cppcoreguidelines-owning-memory,
-  cppcoreguidelines-no-malloc,
-  modernize-use-nullptr,
-  modernize-use-override,
-  readability-container-size-empty,
-  readability-delete-null-pointer,
-  -performance-enum-size,
+  readability-*,
+  modernize-*,
+  cppcoreguidelines-*,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -readability-magic-numbers,
+  -cppcoreguidelines-narrowing-conversions,
+  -bugprone-narrowing-conversions,
+  -cppcoreguidelines-avoid-c-arrays,
+  -modernize-avoid-c-arrays,
+  -cppcoreguidelines-pro-bounds-constant-array-index,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
+  -cppcoreguidelines-pro-type-reinterpret-cast,
+  -cppcoreguidelines-pro-type-const-cast,
+  -cppcoreguidelines-pro-type-union-access,
+  -cppcoreguidelines-avoid-non-const-global-variables,
+  -cppcoreguidelines-macro-usage,
+  -modernize-use-trailing-return-type,
+  -readability-identifier-length,
+  -readability-function-cognitive-complexity,
+  -readability-else-after-return,
+  -readability-uppercase-literal-suffix,
+  -readability-implicit-bool-conversion,
+  -readability-convert-member-functions-to-static,
+  -readability-make-member-function-const,
   -bugprone-easily-swappable-parameters,
   -bugprone-exception-escape,
   -bugprone-branch-clone,
-  -bugprone-misplaced-widening-cast
+  -performance-enum-size,
+  -modernize-use-designated-initializers,
+  -cppcoreguidelines-init-variables,
+  -readability-redundant-member-init,
+  -modernize-pass-by-value
 WarningsAsErrors: ''
-HeaderFilterRegex: 'implementation/.*|frontend_sdl.*|main.cpp|tests/.*'
+HeaderFilterRegex: '^(implementation/|frontend_sdl|main\.cpp|tests/).*'
 FormatStyle: file
+CheckOptions:
+  - key: cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor
+    value: true
+  - key: cppcoreguidelines-special-member-functions.AllowMissingMoveFunctions
+    value: false
+  - key: modernize-loop-convert.MinConfidence
+    value: reasonable
+
