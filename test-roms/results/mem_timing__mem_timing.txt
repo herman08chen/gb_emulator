@@ -1,5 +1,0 @@
-mem_timing
-
-01:ok  02:ok  03:ok  
-
-Passed

@@ -1,1 +1,0 @@
-Not run: unsupported hardware requirement (unsupported-cgb-apu).
