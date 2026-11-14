@@ -145,8 +145,9 @@ int main(int argc, char** argv) {
             emulator.load_save(save_path);
         }
         if (emulator.bus().cgb_only_cartridge() && !headless && !explicit_execution) {
-            std::println("gb_emulator: this ROM requires CGB hardware, which is not implemented yet (CGB/APU test ROMs cannot run)");
-            return 4;
+            std::println("gb_emulator: CGB hardware not fully implemented; ROM may behave incorrectly");
+            // Allow execution to continue for development/verification purposes;
+            // CGB-specific features will be enabled as they are implemented.
         }
         if (headless) {
             gb::emulator_t::run_options options;

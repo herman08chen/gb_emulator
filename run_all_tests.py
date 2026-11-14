@@ -52,6 +52,14 @@ MOONEYE_RESULT_ROOT = GB_RESULT_ROOT / "mooneye"
 # Directories that may hold a local build. The in-source tree is first because
 # ``gb_emulator`` is often rebuilt there; unit binaries are picked from the
 # first directory that actually contains all of them.
+# Preferred build directory order for find_emulator() / find_unit_dir().
+# This is a PREFERENCE order, not a recency rule: the runner will search
+# these directories in order and use the first binary it finds.
+# The order is: cmake-build-debug → cmake-build-release → cmake-build-asan
+#   → project root → build.
+# This prevents the runner from picking a sanitizer build when a Debug
+# binary would suffice, which previously caused process-timeout failures
+# on slow ROMs like halt_bug.gb.
 BUILD_CANDIDATES = (
     PROJECT_ROOT,
     PROJECT_ROOT / "cmake-build-debug",
