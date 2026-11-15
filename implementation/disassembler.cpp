@@ -1,5 +1,7 @@
 #include "disassembler.h"
 
+#include "hex_util.h"
+
 #include <cstddef>
 
 namespace gb {
@@ -155,18 +157,6 @@ const std::array<std::string, 256>& opcode_table() {
         return t;
     }();
     return table;
-}
-
-std::string hex2(const unsigned value) {
-    constexpr char digits[] = "0123456789ABCDEF";
-    std::string out(2, '0');
-    out.at(0) = digits[(value >> 4u) & 0x0Fu];
-    out.at(1) = digits[static_cast<unsigned>(value) & 0x0Fu];
-    return out;
-}
-
-std::string hex4(const unsigned value) {
-    return hex2((value >> 8u) & 0xFFu) + hex2(static_cast<unsigned>(value) & 0xFFu);
 }
 
 std::string render(const std::string& format, const std::array<std::uint8_t, 3>& bytes,

@@ -39,18 +39,36 @@ enum class mem {
     HLD     // [HL-]
 };
 
-template <auto Operand> [[nodiscard]] consteval std::size_t operand_size() {
-    using operand_t = decltype(Operand);
+template <auto T>
+concept register8_operand = std::is_same_v<decltype(T), r8>;
 
-    if constexpr (std::is_same_v<operand_t, r8> || std::is_same_v<operand_t, r16> ||
-                  std::is_same_v<operand_t, cc>) {
+template <auto T>
+concept register16_operand = std::is_same_v<decltype(T), r16>;
+
+template <auto T>
+concept condition_operand = std::is_same_v<decltype(T), cc>;
+
+template <auto T>
+concept immediate8_operand =
+    std::is_same_v<decltype(T), u8_imm> ||
+    std::is_same_v<decltype(T), s8_imm> ||
+    std::is_same_v<decltype(T), rel8>;
+
+template <auto T>
+concept immediate16_operand = std::is_same_v<decltype(T), u16_imm>;
+
+template <auto T>
+concept memory_operand = std::is_same_v<decltype(T), mem>;
+
+template <auto Operand> [[nodiscard]] consteval std::size_t operand_size() {
+    if constexpr (register8_operand<Operand> || register16_operand<Operand> ||
+                  condition_operand<Operand>) {
         return 0;
-    } else if constexpr (std::is_same_v<operand_t, u8_imm> || std::is_same_v<operand_t, s8_imm> ||
-                         std::is_same_v<operand_t, rel8>) {
+    } else if constexpr (immediate8_operand<Operand>) {
         return 1;
-    } else if constexpr (std::is_same_v<operand_t, u16_imm>) {
+    } else if constexpr (immediate16_operand<Operand>) {
         return 2;
-    } else if constexpr (std::is_same_v<operand_t, mem>) {
+    } else if constexpr (memory_operand<Operand>) {
         if constexpr (Operand == mem::HIGH8) {
             return 1;
         } else if constexpr (Operand == mem::ABS16) {
@@ -59,7 +77,7 @@ template <auto Operand> [[nodiscard]] consteval std::size_t operand_size() {
             return 0;
         }
     } else {
-        static_assert(std::is_same_v<operand_t, void>, "Unknown operand type");
+        static_assert(std::is_same_v<decltype(Operand), void>, "Unknown operand type");
         return 0;
     }
 }

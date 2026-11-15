@@ -146,44 +146,99 @@ void ppu_t::update_stat() noexcept {
     const bool lcd_enabled = (bus_.read_ppu(0xFF40) & 0x80u) != 0;
 
     const bool is_line0 = (first_scanline_ && ly == 0);
-    const bool is_startup_line = (post_first_scanline_ && ly < 144 && !is_line0);
+
+    const u8 mode = determine_stat_mode();
+
+    stat = static_cast<u8>((static_cast<unsigned>(stat) & 0xFCu) | mode);
+
+    update_lyc_coincidence();
+
+    stat = static_cast<u8>((static_cast<unsigned>(stat) & ~0x04u) |
+                           (lyc_coincidence_ ? 0x04u : 0x00u));
+    bus_.write_ppu(0xFF41, static_cast<u8>(static_cast<unsigned>(stat) | 0x80u));
+
+    // The STAT mode register lags the actual PPU mode by one machine cycle:
+    // the OAM scan blocks the bus from dot 0, but the STAT mode 2 window is
+    // only reported from dot 4 and mode 3 from dot 84.
+    u8 bus_mode = mode;
+    if (lcd_enabled && ly < 144) {
+        if (!is_line0) {
+            if (dot_ < 80) {
+                bus_mode = 2;
+            } else if (dot_ < mode3_end_) {
+                bus_mode = 3;
+            } else {
+                bus_mode = 0;
+            }
+        }
+    }
+
+    // The OAM scan covers the first eighty dots of the line. During the scan
+    // the PPU reads one row of eight OAM bytes per machine cycle, so the row
+    // the OAM address register points at is determined by the number of dots
+    // of the line that have been processed. The CPU accesses the bus at the
+    // end of a machine cycle, after `dot_` dots of the line have been
+    // processed, and the register then points at row `dot_ / 4`. The first
+    // scanline after enabling the LCD has no OAM scan at all, and the scan of
+    // a line ends with dot 80.
+    unsigned oam_row = 0xFF;
+    if (lcd_enabled && ly < 144 && !is_line0 && dot_ >= 4 && dot_ < 80) {
+        oam_row = dot_ / 4;
+    }
+    oam_scan_row_ = oam_row;
+
+    bus_.set_ppu_state(bus_mode, lcd_enabled, oam_row);
+
+    update_write_blocking_windows();
+    update_stat_interrupts();
+}
+
+ppu_t::u8 ppu_t::determine_stat_mode() noexcept {
+    const u8 ly = bus_.read_ppu(0xFF44);
+    const bool lcd_enabled = (bus_.read_ppu(0xFF40) & 0x80u) != 0;
+    const bool is_line0 = (first_scanline_ && ly == 0);
     // The OAM scan of a scanline ends at dot 84. The first scanline after the
     // LCD is enabled has no OAM scan at all and ends its mode 3 four dots
     // earlier so that the line is four dots shorter.
     const unsigned mode2_end = is_line0 ? 80u : 84u;
 
-    u8 mode = 0;
     if (!lcd_enabled) {
-        mode = 0;
-    } else if (ly >= 144) {
+        return 0;
+    }
+    if (ly >= 144) {
         // The STAT mode register lags the actual PPU mode by one machine
         // cycle, so the VBlank mode is only reported from dot 4 onwards.
-        mode = dot_ < 4 ? 0 : 1;
-    } else if (is_line0) {
-        if (dot_ < 80) {
-            mode = 0;
-        } else if (dot_ < mode3_end_) {
-            mode = 3;
-        } else {
-            mode = 0;
-        }
-    } else {
-        // The STAT mode register lags the actual PPU mode by one machine
-        // cycle: the OAM scan blocks the bus from dot 0, but the STAT mode 2
-        // window is only reported from dot 4 and mode 3 from dot 84.
-        if (dot_ < 4) {
-            mode = 0;
-        } else if (dot_ < mode2_end) {
-            mode = 2;
-        } else if (dot_ < mode3_end_) {
-            mode = 3;
-        } else {
-            mode = 0;
-        }
+        return dot_ < 4 ? 0 : 1;
     }
+    if (is_line0) {
+        if (dot_ < 80) {
+            return 0;
+        }
+        if (dot_ < mode3_end_) {
+            return 3;
+        }
+        return 0;
+    }
+    // The STAT mode register lags the actual PPU mode by one machine cycle:
+    // the OAM scan blocks the bus from dot 0, but the STAT mode 2 window is
+    // only reported from dot 4 and mode 3 from dot 84.
+    if (dot_ < 4) {
+        return 0;
+    }
+    if (dot_ < mode2_end) {
+        return 2;
+    }
+    if (dot_ < mode3_end_) {
+        return 3;
+    }
+    return 0;
+}
 
-    stat = static_cast<u8>((static_cast<unsigned>(stat) & 0xFCu) | mode);
-
+void ppu_t::update_lyc_coincidence() noexcept {
+    const u8 ly = bus_.read_ppu(0xFF44);
+    const bool lcd_enabled = (bus_.read_ppu(0xFF40) & 0x80u) != 0;
+    const bool is_line0 = (first_scanline_ && ly == 0);
+    const bool is_startup_line = (post_first_scanline_ && ly < 144 && !is_line0);
     if (lcd_enabled) {
         // During the startup frame the LY/STAT comparison lags the counter
         // update, so the LYC coincidence is not reported in the first dots of
@@ -194,43 +249,12 @@ void ppu_t::update_stat() noexcept {
             lyc_coincidence_ = (ly == bus_.read_ppu(0xFF45));
         }
     }
+}
 
-    stat = static_cast<u8>((static_cast<unsigned>(stat) & ~0x04u) |
-                           (lyc_coincidence_ ? 0x04u : 0x00u));
-    bus_.write_ppu(0xFF41, static_cast<u8>(static_cast<unsigned>(stat) | 0x80u));
-
-    u8 bus_mode = mode;
-    if (lcd_enabled && ly < 144) {
-        if (is_line0) {
-            bus_mode = mode;
-        } else {
-            // The OAM scan blocks the bus from the start of the line, four dots
-            // before the STAT mode reports mode 2.
-            if (dot_ < 80) {
-                bus_mode = 2;
-            } else if (dot_ < mode3_end_) {
-                bus_mode = 3;
-            } else {
-                bus_mode = 0;
-            }
-        }
-    }
-    // The OAM scan of a scanline covers the first eighty dots of the line.
-    // During the scan the PPU reads one row of eight OAM bytes per machine
-    // cycle, so the row the OAM address register points at is determined by
-    // the number of dots of the line that have been processed. The CPU
-    // accesses the bus at the end of a machine cycle, after `dot_` dots of
-    // the line have been processed, and the register then points at row
-    // `dot_ / 4`. The first scanline after enabling the LCD has no OAM scan
-    // at all, and the scan of a line ends with dot 80.
-    unsigned oam_row = 0xFF;
-    if (lcd_enabled && ly < 144 && !is_line0 && dot_ >= 4 && dot_ < 80) {
-        oam_row = dot_ / 4;
-    }
-    oam_scan_row_ = oam_row;
-
-    bus_.set_ppu_state(bus_mode, lcd_enabled, oam_row);
-
+void ppu_t::update_write_blocking_windows() noexcept {
+    const u8 ly = bus_.read_ppu(0xFF44);
+    const bool lcd_enabled = (bus_.read_ppu(0xFF40) & 0x80u) != 0;
+    const bool is_line0 = (first_scanline_ && ly == 0);
     // On DMG hardware the CPU bus blocking for writes does not use the same
     // windows as for reads: the OAM scan ends at dot 80, but the STAT mode 3
     // window only starts at dot 84. OAM writes therefore become accessible
@@ -251,9 +275,13 @@ void ppu_t::update_stat() noexcept {
     const bool vram_write_blocked =
         rendering && dot_ >= stat_mode3_start && dot_ < mode3_end_;
     bus_.set_ppu_write_blocking(oam_write_blocked, vram_write_blocked);
+}
 
+void ppu_t::update_stat_interrupts() noexcept {
+    const u8 stat = bus_.read_ppu(0xFF41);
+    const u8 mode = static_cast<u8>(static_cast<unsigned>(stat) & 0x03u);
     u8 signal = 0;
-    if (lcd_enabled) {
+    if (lcd_enabled_) {
         if ((mode == 0) && (static_cast<unsigned>(stat) & 0x08u)) {
             signal = 1;
         }
@@ -279,6 +307,12 @@ void ppu_t::request_stat_interrupt() noexcept {
 }
 
 void ppu_t::render_scanline(const u8 line) noexcept {
+    std::array<u8, width> background_color{};
+    render_background(line, background_color);
+    render_sprites(line, background_color);
+}
+
+void ppu_t::render_background(const u8 line, std::array<u8, width>& background_color) noexcept {
     const u8 lcdc = bus_.read_ppu(0xFF40);
     const u8 scy = bus_.read_ppu(0xFF42);
     const u8 scx = bus_.read_ppu(0xFF43);
@@ -291,7 +325,6 @@ void ppu_t::render_scanline(const u8 line) noexcept {
     const u8 wx = bus_.read_ppu(0xFF4B);
     const u16 window_map = (static_cast<unsigned>(lcdc) & 0x40u) ? 0x9C00 : 0x9800;
     bool window_used = false;
-    std::array<u8, width> background_color{};
     for (unsigned x = 0; x < width; ++x) {
         const unsigned px = (x + static_cast<unsigned>(scx)) & 0xFFu;
         const unsigned py = (static_cast<unsigned>(line) + static_cast<unsigned>(scy)) & 0xFFu;
@@ -325,7 +358,10 @@ void ppu_t::render_scanline(const u8 line) noexcept {
     if (window_used) {
         ++window_line_;
     }
+}
 
+void ppu_t::render_sprites(const u8 line, const std::array<u8, width>& background_color) noexcept {
+    const u8 lcdc = bus_.read_ppu(0xFF40);
     if ((static_cast<unsigned>(lcdc) & 0x02u) == 0) {
         return;
     }

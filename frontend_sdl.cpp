@@ -4,6 +4,7 @@
 #include "implementation/debugger.h"
 #include "implementation/debugger_ui.h"
 #include "implementation/emulator.h"
+#include "implementation/hex_util.h"
 
 #include <SDL3/SDL.h>
 
@@ -79,17 +80,6 @@ void release_keys(emulator_t& emulator) noexcept {
          }) {
         emulator.bus().set_button(next, false);
     }
-}
-
-std::string hex4(const unsigned value) {
-    constexpr char digits[] = "0123456789ABCDEF";
-    std::string out = {
-        digits[(value >> 12u) & 0x0Fu],
-        digits[(value >> 8u) & 0x0Fu],
-        digits[(value >> 4u) & 0x0Fu],
-        digits[static_cast<unsigned>(value) & 0x0Fu],
-    };
-    return out;
 }
 
 // Hex digit for debugger text input, or '\0'.

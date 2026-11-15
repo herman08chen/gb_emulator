@@ -1,6 +1,7 @@
 #include "debugger_ui.h"
 
 #include "debugger.h"
+#include "hex_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -19,18 +20,6 @@ constexpr std::size_t log_rows = 18;
 constexpr std::size_t breakpoint_first_row = 62;
 constexpr std::size_t breakpoint_rows = 5;
 constexpr std::size_t status_row = 68;
-
-std::string hex2(const unsigned value) {
-    constexpr char digits[] = "0123456789ABCDEF";
-    std::string out(2, '0');
-    out.at(0) = digits[(value >> 4u) & 0x0Fu];
-    out.at(1) = digits[static_cast<unsigned>(value) & 0x0Fu];
-    return out;
-}
-
-std::string hex4(const unsigned value) {
-    return hex2((value >> 8u) & 0xFFu) + hex2(static_cast<unsigned>(value) & 0xFFu);
-}
 
 std::string disasm_bytes(const std::array<std::uint8_t, 3>& bytes, const std::uint8_t length) {
     std::string out;

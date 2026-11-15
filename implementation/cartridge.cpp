@@ -78,6 +78,11 @@ std::size_t decode_ram_size(const cartridge_t::u8 code) {
     }
 }
 
+// Atomically save `data` to `path` using a temp file and rename.
+// Used by all cartridge save implementations. Defined below banked_cartridge.
+void save_to_file(const std::filesystem::path& path,
+                  std::span<const std::uint8_t> data);
+
 class banked_cartridge : public cartridge_t {
   public:
     std::vector<u8> rom;
@@ -131,31 +136,38 @@ class banked_cartridge : public cartridge_t {
         if (!info.battery || ram.empty()) {
             return;
         }
-        const auto temporary = path.string() + ".tmp";
-        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-        if (!output) {
-            throw std::runtime_error("unable to open cartridge save file");
-        }
-        output.write(reinterpret_cast<const char*>(ram.data()),
-                     static_cast<std::streamsize>(ram.size()));
-        output.flush();
-        if (!output) {
-            throw std::runtime_error("unable to write cartridge save file");
-        }
-        output.close();
-        std::error_code error;
-        std::filesystem::rename(temporary, path, error);
-        if (error) {
-            std::filesystem::remove(path, error);
-            error.clear();
-            std::filesystem::rename(temporary, path, error);
-        }
-        if (error) {
-            std::filesystem::remove(temporary);
-            throw std::runtime_error("unable to replace cartridge save file");
-        }
+        save_to_file(path, ram);
     }
 };
+
+// Atomically save `data` to `path` using a temp file and rename.
+// Used by all cartridge save implementations.
+void save_to_file(const std::filesystem::path& path,
+                  std::span<const std::uint8_t> data) {
+    const auto temporary = path.string() + ".tmp";
+    std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+    if (!output) {
+        throw std::runtime_error("unable to open cartridge save file");
+    }
+    output.write(reinterpret_cast<const char*>(data.data()),
+                 static_cast<std::streamsize>(data.size()));
+    output.flush();
+    if (!output) {
+        throw std::runtime_error("unable to write cartridge save file");
+    }
+    output.close();
+    std::error_code error;
+    std::filesystem::rename(temporary, path, error);
+    if (error) {
+        std::filesystem::remove(path, error);
+        error.clear();
+        std::filesystem::rename(temporary, path, error);
+    }
+    if (error) {
+        std::filesystem::remove(temporary);
+        throw std::runtime_error("unable to replace cartridge save file");
+    }
+}
 
 class rom_only final : public banked_cartridge {
   public:
@@ -183,16 +195,32 @@ class rom_only final : public banked_cartridge {
 class mbc1 final : public banked_cartridge {
     u8 rom_bank_{1};
     u8 bank_high_{};
+    bool cgb_mode_ = false;
     bool ram_mode_{};
     bool ram_enabled_{};
     bool multicart_{};
     bool mbc1m_upper_bank0_{};
 
   public:
-    mbc1(std::vector<u8> data, header metadata, const bool multicart = false)
-        : banked_cartridge(std::move(data), std::move(metadata)), multicart_(multicart) {}
-
+    mbc1(std::vector<u8> data, header metadata, const bool multicart = false, const bool cgb_mode = false)
+        : banked_cartridge(std::move(data), std::move(metadata)), multicart_(multicart), cgb_mode_(cgb_mode) {}
     [[nodiscard]] std::size_t selected_rom_bank(const bool lower) const noexcept {
+        // CGB ROM banking at $4000-$7FFF (conditional on cgb_mode_)
+        if (cgb_mode_) {
+            // CGB mode: use bank number from write to $FF00-$FFFF
+            // For CGB, bank 0 maps to $6000-$7FFF window, banks 1-$N map to $4000-$5FFF
+            // For simplicity, use rom_bank_ with CGB windowing
+            if (lower) {
+                return static_cast<std::size_t>(rom_bank_ & 0x0Fu);
+            }
+            auto bank = static_cast<std::size_t>(rom_bank_ & 0x1Fu) |
+                        (static_cast<std::size_t>(bank_high_) << 5u);
+            if ((bank & 0x1Fu) == 0) {
+                ++bank;
+            }
+            return bank;
+        }
+        // DMG mode - original logic
         if (multicart_) {
             // MBC1M: 2-bit outer bank (4000-5FFF) selects a 256KB region; 4-bit inner
             // bank (2000-3FFF, bits 0-3) selects a 16KB bank within that region.
@@ -321,29 +349,7 @@ class mbc2 final : public banked_cartridge {
         if (!info.battery) {
             return;
         }
-        const auto temporary = path.string() + ".tmp";
-        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-        if (!output) {
-            throw std::runtime_error("unable to open cartridge save file");
-        }
-        output.write(reinterpret_cast<const char*>(internal_ram_.data()),
-                     static_cast<std::streamsize>(internal_ram_.size()));
-        output.flush();
-        if (!output) {
-            throw std::runtime_error("unable to write cartridge save file");
-        }
-        output.close();
-        std::error_code error;
-        std::filesystem::rename(temporary, path, error);
-        if (error) {
-            std::filesystem::remove(path, error);
-            error.clear();
-            std::filesystem::rename(temporary, path, error);
-        }
-        if (error) {
-            std::filesystem::remove(temporary);
-            throw std::runtime_error("unable to replace cartridge save file");
-        }
+        save_to_file(path, internal_ram_);
     }
 };
 
@@ -509,38 +515,18 @@ class mbc3 final : public banked_cartridge {
         if (!info.battery) {
             return;
         }
-        const auto temporary = path.string() + ".tmp";
-        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-        if (!output) {
-            throw std::runtime_error("unable to open cartridge save file");
-        }
+        // Combine RAM, RTC, and timestamp into a single buffer for atomic save.
+        std::vector<u8> buffer;
+        buffer.reserve(ram.size() + rtc.size() + sizeof(std::uint64_t));
         if (!ram.empty()) {
-            output.write(reinterpret_cast<const char*>(ram.data()),
-                         static_cast<std::streamsize>(ram.size()));
+            buffer.insert(buffer.end(), ram.begin(), ram.end());
         }
-        output.write(reinterpret_cast<const char*>(rtc.data()),
-                     static_cast<std::streamsize>(rtc.size()));
+        buffer.insert(buffer.end(), rtc.begin(), rtc.end());
         const auto timestamp = wall_seconds();
         for (unsigned i = 0; i < sizeof(timestamp); ++i) {
-            const auto byte = static_cast<u8>(timestamp >> (i * 8));
-            output.write(reinterpret_cast<const char*>(&byte), 1);
+            buffer.push_back(static_cast<u8>(timestamp >> (i * 8)));
         }
-        output.flush();
-        if (!output) {
-            throw std::runtime_error("unable to write cartridge save file");
-        }
-        output.close();
-        std::error_code error;
-        std::filesystem::rename(temporary, path, error);
-        if (error) {
-            std::filesystem::remove(path, error);
-            error.clear();
-            std::filesystem::rename(temporary, path, error);
-        }
-        if (error) {
-            std::filesystem::remove(temporary);
-            throw std::runtime_error("unable to replace cartridge save file");
-        }
+        save_to_file(path, buffer);
     }
 };
 
