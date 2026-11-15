@@ -1961,145 +1961,48 @@ class cpu_t {
     }
 
     enum class cb_operation { RLC, RRC, RL, RR, SLA, SRA, SWAP, SRL, BIT, RES, SET };
+enum class cb_target : unsigned { B = 0, C = 1, D = 2, E = 3, H = 4, L = 5, IND_HL = 6, A = 7 };
 
-    template <cb_operation Operation, unsigned Target> void execute_cb_rotate_target() {
-        if constexpr (Target == 0) {
-            if constexpr (Operation == cb_operation::RLC)
-                RLC<r8::B>();
-            else if constexpr (Operation == cb_operation::RRC)
-                RRC<r8::B>();
-            else if constexpr (Operation == cb_operation::RL)
-                RL<r8::B>();
-            else if constexpr (Operation == cb_operation::RR)
-                RR<r8::B>();
-            else if constexpr (Operation == cb_operation::SLA)
-                SLA<r8::B>();
-            else if constexpr (Operation == cb_operation::SRA)
-                SRA<r8::B>();
-            else if constexpr (Operation == cb_operation::SWAP)
-                SWAP<r8::B>();
-            else
-                SRL<r8::B>();
-        } else if constexpr (Target == 1) {
-            if constexpr (Operation == cb_operation::RLC)
-                RLC<r8::C>();
-            else if constexpr (Operation == cb_operation::RRC)
-                RRC<r8::C>();
-            else if constexpr (Operation == cb_operation::RL)
-                RL<r8::C>();
-            else if constexpr (Operation == cb_operation::RR)
-                RR<r8::C>();
-            else if constexpr (Operation == cb_operation::SLA)
-                SLA<r8::C>();
-            else if constexpr (Operation == cb_operation::SRA)
-                SRA<r8::C>();
-            else if constexpr (Operation == cb_operation::SWAP)
-                SWAP<r8::C>();
-            else
-                SRL<r8::C>();
-        } else if constexpr (Target == 2) {
-            if constexpr (Operation == cb_operation::RLC)
-                RLC<r8::D>();
-            else if constexpr (Operation == cb_operation::RRC)
-                RRC<r8::D>();
-            else if constexpr (Operation == cb_operation::RL)
-                RL<r8::D>();
-            else if constexpr (Operation == cb_operation::RR)
-                RR<r8::D>();
-            else if constexpr (Operation == cb_operation::SLA)
-                SLA<r8::D>();
-            else if constexpr (Operation == cb_operation::SRA)
-                SRA<r8::D>();
-            else if constexpr (Operation == cb_operation::SWAP)
-                SWAP<r8::D>();
-            else
-                SRL<r8::D>();
-        } else if constexpr (Target == 3) {
-            if constexpr (Operation == cb_operation::RLC)
-                RLC<r8::E>();
-            else if constexpr (Operation == cb_operation::RRC)
-                RRC<r8::E>();
-            else if constexpr (Operation == cb_operation::RL)
-                RL<r8::E>();
-            else if constexpr (Operation == cb_operation::RR)
-                RR<r8::E>();
-            else if constexpr (Operation == cb_operation::SLA)
-                SLA<r8::E>();
-            else if constexpr (Operation == cb_operation::SRA)
-                SRA<r8::E>();
-            else if constexpr (Operation == cb_operation::SWAP)
-                SWAP<r8::E>();
-            else
-                SRL<r8::E>();
-        } else if constexpr (Target == 4) {
-            if constexpr (Operation == cb_operation::RLC)
-                RLC<r8::H>();
-            else if constexpr (Operation == cb_operation::RRC)
-                RRC<r8::H>();
-            else if constexpr (Operation == cb_operation::RL)
-                RL<r8::H>();
-            else if constexpr (Operation == cb_operation::RR)
-                RR<r8::H>();
-            else if constexpr (Operation == cb_operation::SLA)
-                SLA<r8::H>();
-            else if constexpr (Operation == cb_operation::SRA)
-                SRA<r8::H>();
-            else if constexpr (Operation == cb_operation::SWAP)
-                SWAP<r8::H>();
-            else
-                SRL<r8::H>();
-        } else if constexpr (Target == 5) {
-            if constexpr (Operation == cb_operation::RLC)
-                RLC<r8::L>();
-            else if constexpr (Operation == cb_operation::RRC)
-                RRC<r8::L>();
-            else if constexpr (Operation == cb_operation::RL)
-                RL<r8::L>();
-            else if constexpr (Operation == cb_operation::RR)
-                RR<r8::L>();
-            else if constexpr (Operation == cb_operation::SLA)
-                SLA<r8::L>();
-            else if constexpr (Operation == cb_operation::SRA)
-                SRA<r8::L>();
-            else if constexpr (Operation == cb_operation::SWAP)
-                SWAP<r8::L>();
-            else
-                SRL<r8::L>();
-        } else if constexpr (Target == 6) {
-            if constexpr (Operation == cb_operation::RLC)
-                RLC<mem::IND_HL>();
-            else if constexpr (Operation == cb_operation::RRC)
-                RRC<mem::IND_HL>();
-            else if constexpr (Operation == cb_operation::RL)
-                RL<mem::IND_HL>();
-            else if constexpr (Operation == cb_operation::RR)
-                RR<mem::IND_HL>();
-            else if constexpr (Operation == cb_operation::SLA)
-                SLA<mem::IND_HL>();
-            else if constexpr (Operation == cb_operation::SRA)
-                SRA<mem::IND_HL>();
-            else if constexpr (Operation == cb_operation::SWAP)
-                SWAP<mem::IND_HL>();
-            else
-                SRL<mem::IND_HL>();
-        } else {
-            if constexpr (Operation == cb_operation::RLC)
-                RLC<r8::A>();
-            else if constexpr (Operation == cb_operation::RRC)
-                RRC<r8::A>();
-            else if constexpr (Operation == cb_operation::RL)
-                RL<r8::A>();
-            else if constexpr (Operation == cb_operation::RR)
-                RR<r8::A>();
-            else if constexpr (Operation == cb_operation::SLA)
-                SLA<r8::A>();
-            else if constexpr (Operation == cb_operation::SRA)
-                SRA<r8::A>();
-            else if constexpr (Operation == cb_operation::SWAP)
-                SWAP<r8::A>();
-            else
-                SRL<r8::A>();
-        }
+    // 2D dispatch table for CB rotate operations: [target][operation] -> function pointer.
+    // Indices match the enum values: cb_target::B=0, .., cb_target::A=7;
+    // operations: RLC=0, RRC=1, RL=2, RR=3, SLA=4, SRA=5, SWAP=6, SRL=7.
+    static inline constexpr std::array<instruction_fn, 8> rotate_target_dispatch[8] = {
+        // Target B (cb_target::B = 0):
+        { &cpu_t::RLC<r8::B>, &cpu_t::RRC<r8::B>, &cpu_t::RL<r8::B>,
+          &cpu_t::RR<r8::B>, &cpu_t::SLA<r8::B>, &cpu_t::SRA<r8::B>,
+          &cpu_t::SWAP<r8::B>, &cpu_t::SRL<r8::B> },
+        // Target C (cb_target::C = 1):
+        { &cpu_t::RLC<r8::C>, &cpu_t::RRC<r8::C>, &cpu_t::RL<r8::C>,
+          &cpu_t::RR<r8::C>, &cpu_t::SLA<r8::C>, &cpu_t::SRA<r8::C>,
+          &cpu_t::SWAP<r8::C>, &cpu_t::SRL<r8::C> },
+        // Target D (cb_target::D = 2):
+        { &cpu_t::RLC<r8::D>, &cpu_t::RRC<r8::D>, &cpu_t::RL<r8::D>,
+          &cpu_t::RR<r8::D>, &cpu_t::SLA<r8::D>, &cpu_t::SRA<r8::D>,
+          &cpu_t::SWAP<r8::D>, &cpu_t::SRL<r8::D> },
+        // Target E (cb_target::E = 3):
+        { &cpu_t::RLC<r8::E>, &cpu_t::RRC<r8::E>, &cpu_t::RL<r8::E>,
+          &cpu_t::RR<r8::E>, &cpu_t::SLA<r8::E>, &cpu_t::SRA<r8::E>,
+          &cpu_t::SWAP<r8::E>, &cpu_t::SRL<r8::E> },
+        // Target H (cb_target::H = 4):
+        { &cpu_t::RLC<r8::H>, &cpu_t::RRC<r8::H>, &cpu_t::RL<r8::H>,
+          &cpu_t::RR<r8::H>, &cpu_t::SLA<r8::H>, &cpu_t::SRA<r8::H>,
+          &cpu_t::SWAP<r8::H>, &cpu_t::SRL<r8::H> },
+        // Target L (cb_target::L = 5):
+        { &cpu_t::RLC<r8::L>, &cpu_t::RRC<r8::L>, &cpu_t::RL<r8::L>,
+          &cpu_t::RR<r8::L>, &cpu_t::SLA<r8::L>, &cpu_t::SRA<r8::L>,
+          &cpu_t::SWAP<r8::L>, &cpu_t::SRL<r8::L> },
+        // Target IND_HL (cb_target::IND_HL = 6):
+        { &cpu_t::RLC<mem::IND_HL>, &cpu_t::RRC<mem::IND_HL>, &cpu_t::RL<mem::IND_HL>,
+          &cpu_t::RR<mem::IND_HL>, &cpu_t::SLA<mem::IND_HL>, &cpu_t::SRA<mem::IND_HL>,
+          &cpu_t::SWAP<mem::IND_HL>, &cpu_t::SRL<mem::IND_HL> },
+        // Target A (cb_target::A = 7):
+        { &cpu_t::RLC<r8::A>, &cpu_t::RRC<r8::A>, &cpu_t::RL<r8::A>,
+          &cpu_t::RR<r8::A>, &cpu_t::SLA<r8::A>, &cpu_t::SRA<r8::A>,
+          &cpu_t::SWAP<r8::A>, &cpu_t::SRL<r8::A> },
+    };
+
+    template <cb_operation Operation, cb_target Target> void execute_cb_rotate_target() noexcept {
+        (this->*rotate_target_dispatch[static_cast<unsigned>(Target)][static_cast<unsigned>(Operation)])();
     }
 
     template <cb_operation Operation, unsigned Bit, unsigned Target> void execute_cb_bit_target() {
@@ -2167,13 +2070,13 @@ class cpu_t {
         constexpr unsigned operation = (Opcode >> 3) & 7;
         constexpr unsigned target = Opcode & 7;
         if constexpr (group == 0) {
-            execute_cb_rotate_target<static_cast<cb_operation>(operation), target>();
+            execute_cb_rotate_target<static_cast<cb_operation>(operation), static_cast<cb_target>(target)>();
         } else if constexpr (group == 1) {
-            execute_cb_bit_target<cb_operation::BIT, operation, target>();
+            execute_cb_bit_target<cb_operation::BIT, operation, static_cast<unsigned>(target)>();
         } else if constexpr (group == 2) {
-            execute_cb_bit_target<cb_operation::RES, operation, target>();
+            execute_cb_bit_target<cb_operation::RES, operation, static_cast<unsigned>(target)>();
         } else {
-            execute_cb_bit_target<cb_operation::SET, operation, target>();
+            execute_cb_bit_target<cb_operation::SET, operation, static_cast<unsigned>(target)>();
         }
     }
 

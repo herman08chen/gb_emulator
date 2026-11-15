@@ -111,7 +111,7 @@ frontend_result_t run_sdl_frontend(emulator_t& emulator, const std::filesystem::
     using window_ptr = std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)>;
     using renderer_ptr = std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)>;
     using texture_ptr = std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)>;
-    window_ptr window{SDL_CreateWindow("Game Boy Emulator", 640, 576, SDL_WINDOW_RESIZABLE),
+    window_ptr window{SDL_CreateWindow("Game Boy Emulator", 160, 144, SDL_WINDOW_RESIZABLE),
                       SDL_DestroyWindow};
     renderer_ptr renderer{window ? SDL_CreateRenderer(window.get(), nullptr) : nullptr,
                           SDL_DestroyRenderer};
@@ -126,9 +126,13 @@ frontend_result_t run_sdl_frontend(emulator_t& emulator, const std::filesystem::
     }
     // Draw in 640x576 logical coordinates (the design size) for both the game
     // and the debugger text; content is stretched to the window like before.
-    if (!SDL_SetRenderLogicalPresentation(renderer.get(), 640, 576,
-                                          SDL_LOGICAL_PRESENTATION_STRETCH)) {
+    if (!SDL_SetRenderLogicalPresentation(
+            renderer.get(), static_cast<int>(ppu_t::width), static_cast<int>(ppu_t::height),
+            SDL_LOGICAL_PRESENTATION_INTEGER_SCALE)) {
         throw std::runtime_error(std::string("SDL logical presentation failed: ") + SDL_GetError());
+    }
+    if (!SDL_SetTextureScaleMode(texture.get(), SDL_SCALEMODE_NEAREST)) {
+        throw std::runtime_error(std::string("SDL texture scale mode failed: ") + SDL_GetError());
     }
 
     audio_output_t audio_output{std::make_unique<sdl_audio_backend_t>()};
@@ -328,9 +332,9 @@ frontend_result_t run_sdl_frontend(emulator_t& emulator, const std::filesystem::
             for (std::size_t i = 0; i < pixels.size(); ++i) {
                 constexpr std::array<std::uint32_t, 4> palette{
                     0xFFFFFFFFu,
-                    0xFFAAAAAAu,
-                    0xFF555555u,
-                    0xFF000000u,
+                    0xAAAAAAFFu,
+                    0x555555FFu,
+                    0x000000FFu,
                 };
                 pixels.at(i) = palette.at(frame.at(i) & 3u);
             }
