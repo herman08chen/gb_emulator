@@ -59,7 +59,12 @@ class memory_bus_t {
     [[nodiscard]] const cartridge_t* cartridge() const noexcept {
         return cartridge_.get();
     }
-    [[nodiscard]] bool cgb_only_cartridge() const noexcept {
+    
+    [[nodiscard]] bool cgb_mode() const noexcept {
+        return cgb_mode_;
+    }
+
+[[nodiscard]] bool cgb_only_cartridge() const noexcept {
         return cartridge_ != nullptr && cartridge_->metadata().cgb_only;
     }
 
@@ -75,6 +80,7 @@ class memory_bus_t {
     std::array<u8, 0x7F> hram_{};
     u8 interrupt_enable_{};
     bool boot_enabled{};
+    bool cgb_mode_{false};
     u16 divider_{};
     u8 timer_reload_delay_{};
     bool timer_reloaded_this_cycle_{};
