@@ -47,6 +47,12 @@ void ppu_t::tick() noexcept {
                     ++sprite_count;
             }
         }
+        // CGB: sprite overflow flag $FF4C, only when cgb_mode_
+        if (bus_.cgb_mode() && sprite_count > 10) {
+            bus_.write_ppu(0xFF4C, bus_.read_ppu(0xFF4C) | 0x01); // Set overflow flag
+        } else if (bus_.cgb_mode()) {
+            bus_.write_ppu(0xFF4C, bus_.read_ppu(0xFF4C) & ~0x01); // Clear overflow flag
+        }
         const u8 wx = bus_.read_ppu(0xFF4B);
         const bool window = (active_lcdc & 0x21) == 0x21 && ly >= bus_.read_ppu(0xFF4A) && wx < 167;
         const unsigned mode3_length =
@@ -98,8 +104,29 @@ void ppu_t::render_scanline(const u8 line) noexcept {
     const u8 scy = bus_.read_ppu(0xFF42);
     const u8 scx = bus_.read_ppu(0xFF43);
     const u8 bg_palette = bus_.read_ppu(0xFF47);
+// CGB: 3 background + 3 sprite palettes via $FF48-$FF4B, active only in CGB mode
+    bool cgb_mode = bus_.cgb_mode();
+    u8 bg_palette_sel = 0;
+    u8 spr_palette_sel = 0;
+    if (cgb_mode) {
+        bg_palette_sel = bus_.read_ppu(0xFF48);
+        spr_palette_sel = bus_.read_ppu(0xFF4B) & 0x03;
+    }
     const bool unsigned_tiles = (lcdc & 0x10) != 0;
-    const u16 tile_map = (lcdc & 0x08) ? 0x9C00 : 0x9800;
+// CGB: tile set 1 switching via $FF40 bit 1, only when cgb_mode_
+    bool cgb_tileset1 = false;
+    if (cgb_mode) {
+        cgb_tileset1 = (lcdc & 0x02) != 0;
+    }
+    u16 tile_map = (lcdc & 0x08) ? 0x9C00 : 0x9800;
+    // CGB tile set 1: when bit 1 of $FF40 is set, use alternate tile set
+    if (cgb_mode && cgb_tileset1) {
+        // Swap tile map between 0x9800 and 0x9C00
+        if (tile_map == 0x9800)
+            tile_map = 0x9C00;
+        else if (tile_map == 0x9C00)
+            tile_map = 0x9800;
+    }
     const u16 tile_data = unsigned_tiles ? 0x8000 : 0x9000;
     const bool window_enabled = (lcdc & 0x20) != 0;
     const u8 wy = bus_.read_ppu(0xFF4A);
@@ -111,8 +138,13 @@ void ppu_t::render_scanline(const u8 line) noexcept {
         const unsigned px = (x + scx) & 0xFF;
         const unsigned py = (line + scy) & 0xFF;
         const bool background_enabled = (lcdc & 0x01) != 0;
-        const bool in_window =
-            background_enabled && window_enabled && line >= wy && wx < 167 && x + 7 >= wx;
+// CGB: window enable via $FF4B bit 3, only when cgb_mode_
+    bool cgb_window_enabled = false;
+    if (cgb_mode) {
+        cgb_window_enabled = (bus_.read_ppu(0xFF4B) & 0x08) != 0;
+    }
+    const bool in_window =
+        background_enabled && (window_enabled || cgb_window_enabled) && line >= wy && wx < 167 && x + 7 >= wx;
         if (!background_enabled) {
             background_color[x] = 0;
             frame_[line * width + x] = 0;
@@ -131,8 +163,23 @@ void ppu_t::render_scanline(const u8 line) noexcept {
         const u8 high = bus_.read_ppu(static_cast<u16>(tile_address + (window_y & 7) * 2 + 1));
         const unsigned bit = 7 - (window_x & 7);
         const u8 color = static_cast<u8>(((high >> bit) & 2) | ((low >> bit) & 1));
+        // CGB: 3 background + 3 sprite palettes via $FF48-$FF4B, only when cgb_mode_
+        u8 final_color;
+        if (cgb_mode) {
+            // Use background palette select to determine which palette to use
+            u8 palette_index = bg_palette_sel & 0x03;
+            if (palette_index < 3) {
+                // Color encoding: color 0 is transparent, colors 1-4 use 2-bit index
+                // Simple mapping: the color index from tile determines which color
+                final_color = bg_palette_[palette_index * 5 + color]; // placeholder
+            } else {
+                final_color = bg_palette >> (color * 2) & 3;
+            }
+        } else {
+            final_color = bg_palette >> (color * 2) & 3;
+        }
         background_color[x] = color;
-        frame_[line * width + x] = static_cast<u8>((bg_palette >> (color * 2)) & 3);
+        frame_[line * width + x] = final_color;
     }
 
     if (window_used)

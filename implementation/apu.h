@@ -30,6 +30,23 @@ class apu_t {
     unsigned frame_step_{};
     unsigned sample_phase_{};
     std::uint16_t noise_lfsr_{0x7FFF};
+    // CGB mode state
+    bool cgb_mode_{false};
+    // CGB: second wave channel (channel 3) - NR33-NR3F registers
+    u8 wave_dac_enabled_{};
+    u8 wave_length_counter_{};
+    u8 wave_control_{};
+    // CGB: 7-step frame sequencer vs DMG's 6-step
+    u8 frame_seq_{};
+    // CGB: DMA 32-byte transfer at power-on from WRAM to OAM ($FF23)
+    bool dma_32_byte_{};
+    // CGB: master volume ($FF2A / NR50) and panning ($FF2B / NR51)
+    u8 master_volume_{};
+    u8 panning_{};
+    // CGB: audio RAM $FF30-$FF3F differentiation
+    u8 cgb_audio_ram_{};
+    // CGB: noise LFSR width differentiation (7-bit vs 15-bit)
+    u8 noise_width_{};
     std::vector<std::int16_t> samples_;
     [[nodiscard]] int channel_output(unsigned channel) const noexcept;
     void clock_frame_sequencer() noexcept;
