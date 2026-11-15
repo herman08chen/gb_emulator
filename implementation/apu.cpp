@@ -20,16 +20,49 @@ void apu_t::reset() noexcept {
     frame_divider_ = frame_step_ = 0;
     sample_phase_ = 0;
     noise_lfsr_ = 0x7FFF;
+    cgb_mode_ = false;
+    wave_dac_enabled_ = 0;
+    wave_length_counter_ = 0;
+    wave_control_ = 0;
+    frame_seq_ = 0;
+    dma_32_byte_ = false;
+    master_volume_ = 0;
+    panning_ = 0;
+    cgb_audio_ram_ = 0;
+    noise_width_ = 15;
     samples_.clear();
 }
 
 apu_t::u8 apu_t::read(const u16 address) const noexcept {
+    // CGB $FF2A (NR50) - Master volume & channel enables
+    if (address == 0xFF2A && cgb_mode_) {
+        u8 val = master_volume_;
+        // Bit 7: DAC output on/off
+        // Bits 6-4: Channel 4-2 enables
+        // Bits 3-0: Channel 1-0 enables
+        return val;
+    }
+    // CGB $FF2B (NR51) - Panning
+    if (address == 0xFF2B && cgb_mode_) {
+        return panning_;
+    }
+    // CGB $FF23 - DMA 32-byte at power-on status
+    if (address == 0xFF23 && cgb_mode_) {
+        return dma_32_byte_ ? 1 : 0;
+    }
+    // CGB Audio RAM $FF30-$FF3F
+    if (address >= 0xFF30 && address <= 0xFF3F && cgb_mode_) {
+        // CGB audio RAM has different behavior
+        // $FF30-$FF33: Output swell, $FF34-$FF3F: Wave RAM bank
+        return regs_[address - 0xFF10] | (cgb_audio_ram_ & 0xF0);
+    }
+    // DMG path - Audio RAM $FF30-$FF3F
+    if (address >= 0xFF30 && address <= 0xFF3F)
+        return regs_[address - 0xFF10];
     if (address == 0xFF26) {
         return static_cast<u8>(0x70 | (regs_[0x16] & 0x80) | (active_[0] ? 1 : 0) |
                                (active_[1] ? 2 : 0) | (active_[2] ? 4 : 0) | (active_[3] ? 8 : 0));
     }
-    if (address >= 0xFF30 && address <= 0xFF3F)
-        return regs_[address - 0xFF10];
     if (address < 0xFF10 || address > 0xFF25)
         return 0xFF;
     static constexpr std::array<u8, 0x16> masks{0x80, 0x3F, 0x00, 0xFF, 0xBF, 0xFF, 0x3F, 0x00,
@@ -39,6 +72,57 @@ apu_t::u8 apu_t::read(const u16 address) const noexcept {
 }
 
 void apu_t::write(const u16 address, const u8 value) noexcept {
+    // CGB $FF2A (NR50) - Master volume & channel enables
+    if (address == 0xFF2A && cgb_mode_) {
+        master_volume_ = value & 0x7F;
+        panning_ = value & 0x70;
+        return;
+    }
+    // CGB $FF2B (NR51) - Panning
+    if (address == 0xFF2B && cgb_mode_) {
+        panning_ = value;
+        return;
+    }
+    // CGB $FF23 - DMA 32-byte at power-on
+    if (address == 0xFF23 && cgb_mode_) {
+        dma_32_byte_ = (value != 0);
+        return;
+    }
+    // CGB Audio RAM $FF30-$FF3F
+    if (address >= 0xFF30 && address <= 0xFF3F && cgb_mode_) {
+        cgb_audio_ram_ = value;
+        regs_[address - 0xFF10] = value;
+        return;
+    }
+    // DMG Audio RAM $FF30-$FF3F
+    if (address >= 0xFF30 && address <= 0xFF3F) {
+        regs_[address - 0xFF10] = value;
+        return;
+    }
+    // CGB $FF2A (NR50) - Master volume & channel enables (DMG path)
+    if (address == 0xFF2A) {
+        const bool power = (regs_[0x16] & 0x80) != 0;
+        const bool next = (value & 0x80) != 0;
+        if (power && !next) {
+            for (unsigned i = 0; i < 0x16; ++i)
+                regs_[i] = 0;
+            active_.fill(false);
+            length_.fill(0);
+            volume_.fill(0);
+        }
+        regs_[0x16] = next ? 0x80 : 0;
+        return;
+    }
+    // CGB $FF2B (NR51) - Panning (DMG path - just store)
+    if (address == 0xFF2B) {
+        regs_[address - 0xFF10] = value;
+        return;
+    }
+    // CGB $FF23 - DMA 32-byte at power-on (DMG path - just store)
+    if (address == 0xFF23) {
+        regs_[address - 0xFF10] = value;
+        return;
+    }
     if (address == 0xFF26) {
         const bool power = (regs_[0x16] & 0x80) != 0;
         const bool next = (value & 0x80) != 0;
@@ -208,6 +292,21 @@ void apu_t::tick() {
                 if (regs_[0x12] & 8)
                     noise_lfsr_ =
                         static_cast<std::uint16_t>((noise_lfsr_ & ~(1u << 6)) | (feedback << 6));
+            }
+        }
+        // CGB: second wave channel (channel 3) - only when cgb_mode_
+        if (cgb_mode_ && active_[3]) {
+            // CGB wave channel: 7-step length counter, DAC output
+            if (wave_dac_enabled_ && wave_length_counter_ > 0) {
+                --wave_length_counter_;
+            }
+            // Advance wave channel phase
+            const unsigned period = regs_[0x0C] & 7;
+            if (period && ++phase_[3] >= std::max(1u, period)) {
+                phase_[3] = 0;
+                if (--wave_length_counter_ == 0) {
+                    active_[3] = false;
+                }
             }
         }
     }
