@@ -281,7 +281,8 @@ void memory_bus_t::write_io(const u16 address, const u8 value) noexcept {
         io_.at(address - 0xFF00u) = value;
         // Without a PPU draining the queue the oldest entry is dropped.
         if (ppu_write_count_ == ppu_writes_.size()) {
-            std::ranges::shift_left(ppu_writes_, 1);
+            // std::ranges::shift_left is missing from libstdc++ 15 (the minimum).
+            std::shift_left(ppu_writes_.begin(), ppu_writes_.end(), 1); // NOLINT(modernize-use-ranges)
             --ppu_write_count_;
         }
         ppu_writes_.at(ppu_write_count_++) = {static_cast<u8>(address - 0xFF00u), value};

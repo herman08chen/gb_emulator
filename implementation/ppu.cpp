@@ -970,7 +970,8 @@ void ppu_t::render_pixel(transfer_state& t, const bool commit) noexcept {
     object_pixel obj{};
     if (t.obj_fifo_size != 0) {
         obj = t.obj_fifo.front();
-        std::ranges::shift_left(t.obj_fifo, 1);
+        // std::ranges::shift_left is missing from libstdc++ 15 (the minimum).
+        std::shift_left(t.obj_fifo.begin(), t.obj_fifo.end(), 1); // NOLINT(modernize-use-ranges)
         --t.obj_fifo_size;
     }
 
