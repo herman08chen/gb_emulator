@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <print>
 #include <string>
 #include <vector>
@@ -61,9 +62,11 @@ void SDLCALL run_step(void* userdata) {
     }
     const auto& step = state.steps.at(state.next++);
     int count = 0;
-    SDL_Window** windows = SDL_GetWindows(&count);
-    SDL_Window* window = count > 0 ? windows[0] : nullptr;
-    SDL_free(windows);
+    // SDL_GetWindows returns an SDL-allocated array that SDL_free releases.
+    const std::unique_ptr<SDL_Window*, void (*)(SDL_Window**)> windows(
+        SDL_GetWindows(&count),
+        [](SDL_Window** pointer) { SDL_free(static_cast<void*>(pointer)); }); // NOLINT(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory): SDL's allocator, owned by the unique_ptr
+    SDL_Window* window = count > 0 ? windows.get()[0] : nullptr;
     if (window == nullptr) {
         return;
     }
@@ -114,8 +117,8 @@ int main() {
     const auto dir = std::filesystem::temp_directory_path() / "gb_frontend_test";
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
-    const auto rom = dir / "game.gb";
-    std::filesystem::copy_file(source_rom, rom);
+    const auto rom_copy = dir / "game.gb";
+    std::filesystem::copy_file(source_rom, rom_copy);
 
     setenv("SDL_VIDEODRIVER", "offscreen", 1);
     setenv("SDL_AUDIODRIVER", "dummy", 1);
@@ -152,9 +155,9 @@ int main() {
     const SDL_TimerID id = SDL_AddTimer(250, timer, &script);
 
     gb::emulator_t emulator;
-    emulator.load_rom(rom);
+    emulator.load_rom(rom_copy);
     try {
-        (void)gb::run_sdl_frontend(emulator, gb::frontend_options_t{rom, {}, false});
+        (void)gb::run_sdl_frontend(emulator, gb::frontend_options_t{rom_copy, {}, false});
     } catch (const std::exception& error) {
         std::println("skip: frontend could not start offscreen: {}", error.what());
         SDL_RemoveTimer(id);

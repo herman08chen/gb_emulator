@@ -281,7 +281,7 @@ void test_oam_corruption_write_pattern() {
     // before it are untouched.
     const std::vector<std::uint8_t> expected_row5{0x2B, 0x34, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32};
     for (unsigned index = 0; index < 8; ++index) {
-        assert(oam.at(5 * 8 + index) == expected_row5.at(index));
+        assert(oam.at((5 * 8) + index) == expected_row5.at(index));
     }
     for (unsigned index = 0; index < 5 * 8; ++index) {
         assert(oam.at(index) == static_cast<std::uint8_t>(0x0B + index));
@@ -305,7 +305,7 @@ void test_oam_corruption_read_pattern() {
     const auto oam = read_oam(emulator);
     const std::vector<std::uint8_t> expected_row5{0x2B, 0x3C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32};
     for (unsigned index = 0; index < 8; ++index) {
-        assert(oam.at(5 * 8 + index) == expected_row5.at(index));
+        assert(oam.at((5 * 8) + index) == expected_row5.at(index));
     }
     for (unsigned index = 0; index < 5 * 8; ++index) {
         assert(oam.at(index) == static_cast<std::uint8_t>(0x0B + index));
@@ -352,7 +352,7 @@ void test_oam_corruption_from_increment_decrement() {
 
     // The loop runs until the increment lands inside the OAM scan of a
     // scanline, which corrupts one row of the OAM.
-    emulator.run_cycles(70224 * 4);
+    emulator.run_cycles(70224ull * 4);
     bool corrupted = false;
     for (unsigned index = 0; index < 0xA0; ++index) {
         if (bus.read_unrestricted(static_cast<std::uint16_t>(0xFE00 + index)) !=
@@ -432,7 +432,7 @@ void clear_oam(emulator_t& emulator) {
 // number of that tile's pixels right of the object's leftmost pixel minus 2.
 // An object at X = 0 costs 11 dots. Objects are taken from left to right.
 [[nodiscard]] unsigned pandocs_object_penalty(std::vector<std::uint8_t> xs, const std::uint8_t scx) {
-    std::sort(xs.begin(), xs.end());
+    std::ranges::sort(xs);
     unsigned penalty = 0;
     std::vector<int> tiles;
     bool first_x0 = true;
@@ -454,7 +454,7 @@ void clear_oam(emulator_t& emulator) {
         }
         const int pixel = static_cast<int>(x) - 8 + static_cast<int>(scx & 7u);
         const int tile = pixel >= 0 ? pixel / 8 : -1;
-        if (std::find(tiles.begin(), tiles.end(), tile) == tiles.end()) {
+        if (std::ranges::find(tiles, tile) == tiles.end()) {
             tiles.push_back(tile);
             const int right = 7 - (((pixel % 8) + 8) % 8);
             penalty += static_cast<unsigned>(std::max(0, right - 2));
@@ -469,7 +469,8 @@ void test_object_penalties_follow_pan_docs() {
         {0},  {1},  {2},  {3},  {4},  {5},  {6},  {7},  {8},  {9},  {12},  {16}, {160},
         {164}, {167}, {168}, {0, 0}, {0, 0, 0}, {0, 8}, {4, 12}, {8, 16}, {4, 4, 4, 4, 4, 4, 4, 4, 4, 4},
         {0, 8, 16, 24, 32, 40, 48, 56, 64, 72}, {1, 9, 17, 25, 33, 41, 49, 57, 65, 73},
-        {72, 64, 56, 48, 40, 32, 24, 16, 8, 0}};
+        {72, 64, 56, 48, 40, 32, 24, 16, 8, 0},
+    };
     for (const auto& xs : cases) {
         for (const std::uint8_t scx : {std::uint8_t{0}, std::uint8_t{3}, std::uint8_t{7}}) {
             const unsigned length = mode3_length_with_objects(xs, scx);
@@ -736,7 +737,7 @@ void test_window_rendering_and_line_counter() {
     solid_tile(emulator, 0x8020, 0xFF, 0xFF); // color 3
     for (unsigned i = 0; i < 0x400; ++i) {
         bus.write(static_cast<std::uint16_t>(0x9800 + i), 0);
-        bus.write(static_cast<std::uint16_t>(0x9C00 + i), static_cast<std::uint8_t>(1 + ((i / 32) & 1)));
+        bus.write(static_cast<std::uint16_t>(0x9C00 + i), static_cast<std::uint8_t>(1u + ((i / 32u) & 1u)));
     }
     bus.write(0xFF47, 0xE4);
     bus.write(0xFF4A, 16);  // WY

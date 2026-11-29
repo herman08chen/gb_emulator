@@ -208,6 +208,19 @@ BLARGG_SINGLES_DIRS = ("cpu_instrs/individual", "mem_timing/individual", "mem_ti
                        "oam_bug/rom_singles", "dmg_sound/rom_singles", "cgb_sound/rom_singles")
 BLARGG_SINGLE_BUDGET = 300_000_000
 
+# Blargg ROMs whose own verdict cannot be reached, checked against a reference
+# prefix of their $A004 text instead. oam_bug single 7 prints a 525-character
+# OAM dump for every step that corrupts OAM; the text grows past $BFFF into
+# WRAM at $C000, where the ROM runs its own code, and the ROM crashes before
+# its CRC check. SameBoy (whose OAM-bug model is verified on hardware) does
+# the same. The reference is SameBoy 1.0.5's text, cut at 7800 characters
+# (before the overflow); the emulator must reproduce it exactly. The verdict
+# of the same test code is also checked by the combined oam_bug.gb (07:ok).
+BLARGG_TEXT_REFERENCES = {
+    ("dmg", "oam_bug/rom_singles/7-timing_effect.gb"):
+        ROOT / "tests" / "reference" / "oam_bug-7-timing_effect.sameboy.txt",
+}
+
 
 def blargg_expectation(rel: str, model: str) -> str | None:
     """Why a Blargg ROM is not expected to pass on `model`, or None."""
@@ -239,6 +252,8 @@ def blargg_tests(model: str, group: str, singles_group: str) -> list[dict]:
                 "max_cycles": budget}
         if model != "dmg":
             test["model"] = model
+        if (reference := BLARGG_TEXT_REFERENCES.get((model, rel))) is not None:
+            test["reference_text"] = reference
         if (why := blargg_expectation(rel, model)) is not None:
             test["known_unsupported"] = why
             if rel.startswith(("dmg_sound/", "cgb_sound/")):
@@ -463,6 +478,9 @@ def run_test(test: dict, runner: pathlib.Path, out_root: pathlib.Path) -> dict:
                "--model", test.get("model", "dmg")]
     if test["kind"] == "serial":
         command += ["--serial-pass", "Passed", "--serial-fail", "Failed", "--blargg-memory"]
+        if test.get("reference_text"):
+            reference_length = len(pathlib.Path(test["reference_text"]).read_text())
+            command += ["--blargg-text-length", str(reference_length)]
     else:
         if test.get("frames"):
             # The ROM never reaches LD B,B; its image is captured after N frames.
@@ -486,6 +504,19 @@ def run_test(test: dict, runner: pathlib.Path, out_root: pathlib.Path) -> dict:
     result["stop_reason"] = run["stop_reason"]
     result["t_cycles"] = run["t_cycles"]
 
+    if test["kind"] == "serial" and test.get("reference_text"):
+        reference = pathlib.Path(test["reference_text"]).read_text()
+        result["serial"] = run["serial"][-400:]
+        if run["stop_reason"] == "memory_text" and run["serial"] == reference:
+            result.update({"status": "pass",
+                           "detail": f"text matches the SameBoy reference ({len(reference)} characters)"})
+        else:
+            got = run["serial"]
+            at = next((i for i, (x, y) in enumerate(zip(got, reference)) if x != y), min(len(got), len(reference)))
+            result.update({"status": "fail",
+                           "detail": f"text differs from the SameBoy reference at character {at} "
+                                     f"(stop: {run['stop_reason']})"})
+        return result
     if test["kind"] == "serial":
         result["status"] = {"serial_pass": "pass", "serial_fail": "fail", "memory_pass": "pass",
                             "memory_fail": "fail"}.get(run["stop_reason"], "timeout")

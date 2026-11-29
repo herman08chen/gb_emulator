@@ -104,7 +104,7 @@ void test_register_masks() {
     assert(apu.read(NR50) == NR50_MASK);
     assert(apu.read(NR51) == NR51_MASK);
     // NR52 reports the power bit and the status of the four channels.
-    assert(apu.read(NR52) == (NR52_MASK | 0x80));
+    assert(apu.read(NR52) == (NR52_MASK | 0x80u));
 }
 
 // The length data of the length counters is written into a latch that the
@@ -140,9 +140,9 @@ void test_length_data_loads_the_counter_while_the_apu_is_off() {
 
     // The counter of 63 steps is clocked at 256 Hz.
     run(apu, frame_sequencer_period * frame_sequencer_steps_per_length_clock * 60);
-    assert((apu.read(NR52) & 0x01) == 0x01);
+    assert((apu.read(NR52) & 0x01u) == 0x01);
     run(apu, frame_sequencer_period * frame_sequencer_steps_per_length_clock * 3);
-    assert((apu.read(NR52) & 0x01) == 0x00);
+    assert((apu.read(NR52) & 0x01u) == 0x00);
 }
 
 // Powering the APU off clears the sound registers but not the wave RAM.
@@ -182,9 +182,9 @@ void test_power_off_keeps_the_length_counters() {
     // runs out of length after the 61 steps that are left.
     apu.write(NR14, 0xC0);
     run(apu, frame_sequencer_period * frame_sequencer_steps_per_length_clock * 58);
-    assert((apu.read(NR52) & 0x01) == 0x01);
+    assert((apu.read(NR52) & 0x01u) == 0x01);
     run(apu, 52000);
-    assert((apu.read(NR52) & 0x01) == 0x00);
+    assert((apu.read(NR52) & 0x01u) == 0x00);
 }
 
 // The length counter is loaded when its register is written and it is clocked
@@ -198,9 +198,9 @@ void test_length_counter() {
 
     // The length counter is clocked at 256 Hz, so it needs two steps of the
     // frame sequencer.
-    run(apu, frame_sequencer_period * 2 + 16);
+    run(apu, (frame_sequencer_period * 2) + 16);
     // The channel turned off when the length counter reached zero.
-    assert((apu.read(NR52) & 0x01) == 0x00);
+    assert((apu.read(NR52) & 0x01u) == 0x00);
 }
 
 // A trigger converts a length counter that stands at zero into the maximum
@@ -211,15 +211,15 @@ void test_trigger_unfreezes_the_length_counter() {
     apu.write(NR12, 0xF0);
     apu.write(NR11, 0x3F); // A length of one.
     apu.write(NR14, 0x40);
-    run(apu, frame_sequencer_period * 2 + 16);
-    assert((apu.read(NR52) & 0x01) == 0x00);
+    run(apu, (frame_sequencer_period * 2) + 16);
+    assert((apu.read(NR52) & 0x01u) == 0x00);
 
     // A trigger loads the counter with the maximum length, so the channel
     // stays on for a while.
     apu.write(NR14, 0xC0);
-    assert((apu.read(NR52) & 0x01) == 0x01);
+    assert((apu.read(NR52) & 0x01u) == 0x01);
     run(apu, frame_sequencer_period * 8);
-    assert((apu.read(NR52) & 0x01) == 0x01);
+    assert((apu.read(NR52) & 0x01u) == 0x01);
 }
 
 // A length counter that reached zero keeps its value until a trigger resets
@@ -231,24 +231,24 @@ void test_expired_length_counter_is_not_clocked() {
     apu.write(NR12, 0xF0);
     apu.write(NR11, 0x3F); // A length of one.
     apu.write(NR14, 0x40); // Enable the counter: it is clocked to zero.
-    run(apu, frame_sequencer_period * 2 + 16);
-    assert((apu.read(NR52) & 0x01) == 0x00);
+    run(apu, (frame_sequencer_period * 2) + 16);
+    assert((apu.read(NR52) & 0x01u) == 0x00);
 
     // Enabling the counter again does not clock it, so the channel stays off
     // until a trigger resets the counter.
     apu.write(NR14, 0x00);
     apu.write(NR14, 0x40);
     run(apu, frame_sequencer_period * 8);
-    assert((apu.read(NR52) & 0x01) == 0x00);
+    assert((apu.read(NR52) & 0x01u) == 0x00);
 
     // The trigger resets the counter to the maximum length of 64 steps, which
     // are clocked at 256 Hz.
     apu.write(NR14, 0xC0);
-    assert((apu.read(NR52) & 0x01) == 0x01);
+    assert((apu.read(NR52) & 0x01u) == 0x01);
     run(apu, frame_sequencer_period * frame_sequencer_steps_per_length_clock * 60);
-    assert((apu.read(NR52) & 0x01) == 0x01);
+    assert((apu.read(NR52) & 0x01u) == 0x01);
     run(apu, frame_sequencer_period * frame_sequencer_steps_per_length_clock * 8);
-    assert((apu.read(NR52) & 0x01) == 0x00);
+    assert((apu.read(NR52) & 0x01u) == 0x00);
 }
 
 // Enabling the length counter while the length clock is in its high phase
@@ -270,7 +270,7 @@ void test_length_enable_clocks_the_counter() {
         // The counter is clocked to zero at once when the length clock is in
         // its high phase.
         run(apu, 64);
-        if ((apu.read(NR52) & 0x01) == 0x00) {
+        if ((apu.read(NR52) & 0x01u) == 0x00) {
             ++clocked;
         }
     }
@@ -295,7 +295,7 @@ void test_wave_ram_access_while_the_channel_is_disabled() {
 void test_wave_ram_access_while_the_channel_is_running() {
     std::array<std::uint8_t, 16> wave{};
     for (unsigned i = 0; i < wave.size(); ++i) {
-        wave.at(i) = static_cast<std::uint8_t>(0x10 + i * 0x11);
+        wave.at(i) = static_cast<std::uint8_t>(0x10 + (i * 0x11));
     }
 
     apu_t apu;
@@ -307,14 +307,14 @@ void test_wave_ram_access_while_the_channel_is_running() {
     apu.write(NR32, 0x20); // The wave output level.
     apu.write(NR33, 0x00);
     apu.write(NR34, 0x87); // Trigger the wave channel.
-    assert((apu.read(NR52) & 0x04) == 0x04);
+    assert((apu.read(NR52) & 0x04u) == 0x04);
 
     bool saw_wave_byte = false;
     for (unsigned i = 0; i < 4096; ++i) {
         const auto value = apu.read(WAVE);
         // Only the byte that the channel reads can be seen, never a byte of
         // another position of the wave RAM.
-        assert(value == 0xFF || std::find(wave.begin(), wave.end(), value) != wave.end());
+        assert(value == 0xFF || std::ranges::find(wave, value) != wave.end());
         saw_wave_byte = saw_wave_byte || value != 0xFF;
         apu.tick();
     }
@@ -328,7 +328,7 @@ void test_wave_ram_access_while_the_channel_is_running() {
 void test_wave_ram_write_while_the_channel_is_running() {
     std::array<std::uint8_t, 16> wave{};
     for (unsigned i = 0; i < wave.size(); ++i) {
-        wave.at(i) = static_cast<std::uint8_t>(0x10 + i * 0x11);
+        wave.at(i) = static_cast<std::uint8_t>(0x10 + (i * 0x11));
     }
 
     apu_t apu;
@@ -382,7 +382,7 @@ void test_wave_retrigger_restarts_the_waveform() {
     assert(apu.read(WAVE + 0x0F) != 0x00);
     apu.write(NR34, 0x87);  // Retrigger.
     // The first read comes three 2 MHz clocks after a full period.
-    run(apu, 2 * (16 + 3) + 2);
+    run(apu, (2 * (16 + 3)) + 2);
     assert(apu.read(WAVE + 0x0F) == 0x00);
 }
 
@@ -464,7 +464,7 @@ void test_sweep_overflow_disables_the_channel() {
     apu.write(NR13, 0x67);
     apu.write(NR14, 0xC6); // Trigger with the maximum frequency.
     // The calculation on the trigger overflows and disables the channel.
-    assert((apu.read(NR52) & 0x01) == 0x00);
+    assert((apu.read(NR52) & 0x01u) == 0x00);
 }
 
 // A calculation that stays inside the frequency range does not disable the
@@ -477,10 +477,10 @@ void test_sweep_iteration_disables_the_channel() {
     apu.write(NR13, 0x55);
     apu.write(NR14, 0xC5); // Trigger with a frequency of $555.
     // The check of the trigger does not overflow: $555 + ($555 >> 1) = $7FF.
-    assert((apu.read(NR52) & 0x01) == 0x01);
+    assert((apu.read(NR52) & 0x01u) == 0x01);
     // The sweep runs at 128 Hz and the next calculation overflows.
     run(apu, frame_sequencer_period * 8);
-    assert((apu.read(NR52) & 0x01) == 0x00);
+    assert((apu.read(NR52) & 0x01u) == 0x00);
 }
 
 // A trigger with a shift of zero leaves the sweep without a private copy of
@@ -493,14 +493,14 @@ void test_sweep_trigger_with_shift_zero_empties_the_private_copy() {
     apu.write(NR10, 0x08); // A shift of zero.
     apu.write(NR13, 0xFF);
     apu.write(NR14, 0xC3); // Trigger with a frequency of $3FF.
-    assert((apu.read(NR52) & 0x01) == 0x01);
+    assert((apu.read(NR52) & 0x01u) == 0x01);
     // The sweep works from an empty private copy, so its frequency collapses
     // to zero and it never overflows the channel. The sweep timer of a period
     // of zero counts eight steps, so the first calculation happens at the
     // eighth sweep clock.
     apu.write(NR10, 0x11); // A shift of one.
     run(apu, frame_sequencer_period * 4 * 12);
-    assert((apu.read(NR52) & 0x01) == 0x01);
+    assert((apu.read(NR52) & 0x01u) == 0x01);
 }
 
 // With a shift of zero the sweep does not change the frequency, but the
@@ -514,10 +514,10 @@ void test_sweep_shift_zero_overflow_check_uses_the_live_frequency() {
     apu.write(NR13, 0xFF);
     apu.write(NR14, 0xC7); // Trigger with the maximum frequency.
     // The trigger does not calculate, so the channel is still enabled.
-    assert((apu.read(NR52) & 0x01) == 0x01);
+    assert((apu.read(NR52) & 0x01u) == 0x01);
     // The sweep runs at 128 Hz and the check of its calculation overflows.
     run(apu, frame_sequencer_period * 8);
-    assert((apu.read(NR52) & 0x01) == 0x00);
+    assert((apu.read(NR52) & 0x01u) == 0x00);
 }
 
 // The step of the sweep is the shift of the frequency of the trigger: a
@@ -530,7 +530,7 @@ void test_sweep_step_comes_from_the_frequency_of_the_trigger() {
     apu.write(NR10, 0x11); // A shift of one, a period of one.
     apu.write(NR13, 0x00);
     apu.write(NR14, 0xC4); // Trigger with a frequency of $400.
-    assert((apu.read(NR52) & 0x01) == 0x01);
+    assert((apu.read(NR52) & 0x01u) == 0x01);
     // A frequency that is written now does not change the private copy of the
     // frequency or the step of the sweep.
     apu.write(NR13, 0x00);
@@ -538,7 +538,7 @@ void test_sweep_step_comes_from_the_frequency_of_the_trigger() {
     // so the frequency becomes $600 and the check of the calculation
     // ($600 + ($600 >> 1)) overflows.
     run(apu, frame_sequencer_period * 4);
-    assert((apu.read(NR52) & 0x01) == 0x00);
+    assert((apu.read(NR52) & 0x01u) == 0x00);
 }
 
 // The decrease direction of the sweep subtracts with a two's complement, so
@@ -551,7 +551,7 @@ void test_sweep_decrease_wraps_around() {
     apu.write(NR13, 0x00);
     apu.write(NR14, 0xC0); // Trigger with a frequency of zero.
     // The frequency wrapped around and the channel is still on.
-    assert((apu.read(NR52) & 0x01) == 0x01);
+    assert((apu.read(NR52) & 0x01u) == 0x01);
 }
 
 // The sweep works on a private copy of the frequency: a frequency that is
@@ -563,7 +563,7 @@ void test_sweep_uses_a_private_copy_of_the_frequency() {
     apu.write(NR10, 0x12); // A shift of two, a period of one.
     apu.write(NR13, 0x00);
     apu.write(NR14, 0xC6); // Trigger with a frequency of $600.
-    assert((apu.read(NR52) & 0x01) == 0x01);
+    assert((apu.read(NR52) & 0x01u) == 0x01);
 
     // A frequency that is written now is not used by the sweep, which works
     // on the copy it took when the channel was triggered. The copy is $600,
@@ -574,7 +574,7 @@ void test_sweep_uses_a_private_copy_of_the_frequency() {
     // The sweep is clocked at 128 Hz, so the calculations happen within the
     // next four steps of the frame sequencer.
     run(apu, frame_sequencer_period * 8);
-    assert((apu.read(NR52) & 0x01) == 0x00);
+    assert((apu.read(NR52) & 0x01u) == 0x00);
 }
 
 // A period of zero disables the iterations, but the sweep timer keeps counting
@@ -585,7 +585,7 @@ void test_sweep_period_zero_counts_eight_steps() {
     // The sweep is clocked at 128 Hz: every fourth step of the frame
     // sequencer. The first sweep clock after the trigger is the third step.
     constexpr unsigned sweep_period = frame_sequencer_period * 4;
-    const unsigned eighth = frame_sequencer_period * 3 + 7 * sweep_period;
+    const unsigned eighth = (frame_sequencer_period * 3) + (7 * sweep_period);
 
     apu_t apu;
     apu.write(NR52, 0x80);
@@ -596,15 +596,15 @@ void test_sweep_period_zero_counts_eight_steps() {
     // The iterations are disabled while the period is zero, so the sweep does
     // not change the frequency and the channel stays on.
     run(apu, eighth - 1024);
-    assert((apu.read(NR52) & 0x01) == 0x01);
+    assert((apu.read(NR52) & 0x01u) == 0x01);
 
     // A period of one makes the calculation happen at the expiry of the sweep
     // timer, which counts eight steps because the period was zero.
     apu.write(NR10, 0x11);
     run(apu, 512);
-    assert((apu.read(NR52) & 0x01) == 0x01);
+    assert((apu.read(NR52) & 0x01u) == 0x01);
     run(apu, 1024);
-    assert((apu.read(NR52) & 0x01) == 0x00);
+    assert((apu.read(NR52) & 0x01u) == 0x00);
 }
 
 // Leaving the decrease direction repeats the calculation of the decrease
@@ -616,9 +616,9 @@ void test_leaving_the_decrease_direction_disables_the_channel() {
     apu.write(NR10, 0x09); // The decrease direction, a shift of one.
     apu.write(NR13, 0x00);
     apu.write(NR14, 0xC0); // Trigger with a frequency of zero.
-    assert((apu.read(NR52) & 0x01) == 0x01);
+    assert((apu.read(NR52) & 0x01u) == 0x01);
     apu.write(NR10, 0x01);
-    assert((apu.read(NR52) & 0x01) == 0x00);
+    assert((apu.read(NR52) & 0x01u) == 0x00);
 }
 
 // The envelope raises or lowers the volume of a channel.
@@ -631,7 +631,7 @@ void test_envelope() {
 
     // The envelope is clocked at 64 Hz, so every eight steps of the frame
     // sequencer.
-    run(apu, frame_sequencer_period * 8 * 2 + 16);
+    run(apu, (frame_sequencer_period * 8 * 2) + 16);
     const auto samples = apu.take_samples();
     assert(!samples.empty());
     // The volume was raised to its maximum, so the output has the full

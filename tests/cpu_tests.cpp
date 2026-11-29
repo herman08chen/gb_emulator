@@ -1,6 +1,7 @@
 #include <array>
 #include <cassert>
 #include <cstdio>
+#include <print>
 #include <cstdint>
 #include <initializer_list>
 #include <stdexcept>
@@ -890,11 +891,11 @@ std::vector<std::vector<std::uint8_t>> setup_for(const std::uint8_t opcode, cons
         setup = {{0x01, 0x00, 0xC0}}; // LD BC,$C000
     } else if (opcode == 0x12 || opcode == 0x1A) {
         setup = {{0x11, 0x00, 0xC0}}; // LD DE,$C000
-    } else if ((opcode >= 0x22 && opcode <= 0x3A && (opcode & 0x0F) != 0x0B) ||
+    } else if ((opcode >= 0x22 && opcode <= 0x3A && (opcode & 0x0Fu) != 0x0B) ||
                (opcode >= 0x34 && opcode <= 0x36) ||
-               (opcode >= 0x46 && opcode <= 0x7E && (opcode & 7) == 6) ||
+               (opcode >= 0x46 && opcode <= 0x7E && (opcode & 7u) == 6) ||
                (opcode >= 0x70 && opcode <= 0x77) ||
-               (opcode >= 0x86 && opcode <= 0xBE && (opcode & 7) == 6)) {
+               (opcode >= 0x86 && opcode <= 0xBE && (opcode & 7u) == 6)) {
         setup = {{0x21, 0x00, 0xC0}}; // LD HL,$C000
     }
     const bool conditional = opcode == 0x20 || opcode == 0x28 || opcode == 0x30 ||
@@ -904,7 +905,7 @@ std::vector<std::vector<std::uint8_t>> setup_for(const std::uint8_t opcode, cons
                              opcode == 0xC4 || opcode == 0xCC || opcode == 0xD4 ||
                              opcode == 0xDC;
     if (conditional) {
-        switch ((opcode >> 3) & 3u) {
+        switch ((static_cast<unsigned>(opcode) >> 3u) & 3u) {
         case 0: // The condition is "not zero".
             if (taken) {
                 setup.push_back({0x3C}); // INC A
@@ -958,7 +959,7 @@ instruction_result run_instruction(const std::vector<std::uint8_t>& instruction,
     }
     instruction_result result;
     unsigned machine_cycle = 0;
-    do {
+    while (true) {
         ++machine_cycle;
         const std::size_t first = log.size();
         cpu.step();
@@ -972,7 +973,10 @@ instruction_result run_instruction(const std::vector<std::uint8_t>& instruction,
                 result.read_mask |= 1u << (machine_cycle - 1);
             }
         }
-    } while (cpu.remaining_cycles() != 0);
+        if (cpu.remaining_cycles() == 0) {
+            break;
+        }
+    }
     result.machine_cycles = machine_cycle;
     return result;
 }
@@ -1025,7 +1029,7 @@ void test_opcode_machine_cycles() {
             const unsigned expected =
                 taken ? timing.machine_cycles : timing.not_taken_machine_cycles;
             if (result.machine_cycles != expected) {
-                std::fprintf(stderr, "opcode %02X: hardware %u M-cycles, measured %u\n",
+                std::println(stderr, "opcode {:02X}: hardware {} M-cycles, measured {}",
                              timing.opcode, expected, result.machine_cycles);
             }
             assert(result.machine_cycles == expected);
@@ -1043,8 +1047,8 @@ void test_memory_access_machine_cycles() {
         const auto result =
             run_instruction(instruction_bytes(timing.opcode), setup_for(timing.opcode, true));
         if (result.read_mask != timing.read_mask || result.write_mask != timing.write_mask) {
-            std::fprintf(stderr, "opcode %02X: hardware reads %02X writes %02X, measured reads %02X "
-                                 "writes %02X\n",
+            std::println(stderr, "opcode {:02X}: hardware reads {:02X} writes {:02X}, measured reads {:02X} "
+                                 "writes {:02X}",
                          timing.opcode, timing.read_mask, timing.write_mask, result.read_mask,
                          result.write_mask);
         }
@@ -1066,8 +1070,8 @@ void test_memory_access_machine_cycles() {
         }
         const auto result = run_instruction({0xCB, timing.opcode}, {{0x21, 0x00, 0xC0}});
         if (result.read_mask != timing.read_mask || result.write_mask != timing.write_mask) {
-            std::fprintf(stderr, "CB opcode %02X: hardware reads %02X writes %02X, measured reads "
-                                 "%02X writes %02X\n",
+            std::println(stderr, "CB opcode {:02X}: hardware reads {:02X} writes {:02X}, measured reads "
+                                 "{:02X} writes {:02X}",
                          timing.opcode, timing.read_mask, timing.write_mask, result.read_mask,
                          result.write_mask);
         }

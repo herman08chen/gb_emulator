@@ -215,12 +215,11 @@ void apu_t::write(const u16 address, const u8 value) noexcept {
         // when the calculation of the decrease direction overflows.
         const bool was_decrease = (static_cast<unsigned>(regs_.at(REG_NR10)) & 8u) != 0;
         const bool is_decrease = (static_cast<unsigned>(stored) & 8u) != 0;
-        if (was_decrease && !is_decrease) {
-            // Leaving the decrease direction repeats the calculation of the
-            // decrease direction: the channel is disabled when it overflows.
-            if (sweep_shadow_ + sweep_completed_addend_ + 1u > 0x7FFu) {
-                active_.at(CHANNEL_SQUARE1) = false;
-            }
+        // Leaving the decrease direction repeats the calculation of the
+        // decrease direction: the channel is disabled when it overflows.
+        if (was_decrease && !is_decrease &&
+            sweep_shadow_ + sweep_completed_addend_ + 1u > 0x7FFu) {
+            active_.at(CHANNEL_SQUARE1) = false;
         }
     }
     regs_.at(index) = stored;
@@ -284,7 +283,7 @@ void apu_t::write(const u16 address, const u8 value) noexcept {
 void apu_t::load_length(const unsigned channel, const std::uint8_t value) noexcept {
     const unsigned maximum = length_maximum[channel];
     const unsigned data =
-        maximum == 256 ? static_cast<unsigned>(value) : static_cast<unsigned>(value & 0x3Fu);
+        maximum == 256 ? static_cast<unsigned>(value) : (value & 0x3Fu);
     length_data_.at(channel) = static_cast<std::uint8_t>(data);
     length_.at(channel) = maximum - std::min(data, maximum - 1u);
 }
@@ -590,7 +589,7 @@ void apu_t::tick() {
                 // can be used as the feedback instead, which shortens the
                 // register to seven bits.
                 const bool seven_bit = (static_cast<unsigned>(regs_.at(REG_NR43)) & 8u) != 0;
-                const unsigned lfsr = static_cast<unsigned>(noise_lfsr_);
+                const auto lfsr = static_cast<unsigned>(noise_lfsr_);
                 const unsigned feedback =
                     seven_bit ? ((lfsr ^ (lfsr >> 6u)) & 1u) : ((lfsr ^ (lfsr >> 1u)) & 1u);
                 if (seven_bit) {

@@ -217,7 +217,7 @@ class mbc1 final : public banked_cartridge {
         io.value(mbc1m_upper_bank0_);
     }
     mbc1(std::vector<u8> data, header metadata, const bool multicart = false, const bool cgb_mode = false)
-        : banked_cartridge(std::move(data), std::move(metadata)), multicart_(multicart), cgb_mode_(cgb_mode) {}
+        : banked_cartridge(std::move(data), std::move(metadata)), cgb_mode_(cgb_mode), multicart_(multicart) {}
     [[nodiscard]] std::size_t selected_rom_bank(const bool lower) const noexcept {
         // CGB ROM banking at $4000-$7FFF (conditional on cgb_mode_)
         if (cgb_mode_) {

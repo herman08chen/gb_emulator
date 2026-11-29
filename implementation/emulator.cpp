@@ -8,6 +8,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <print>
 #include <stdexcept>
 
 namespace gb {
@@ -143,9 +144,10 @@ emulator_t::run_result emulator_t::run_headless(const run_options& options) {
             if (state.b == 0x42 && state.c == 0x42 && state.d == 0x42 && state.e == 0x42 &&
                 state.h == 0x42 && state.l == 0x42) {
                 if (std::getenv("GB_MOONEYE_DEBUG")) {
-                    std::fprintf(stderr,
-                                 "MOONEYE_FAIL pc=%04X af=%02X%02X bc=%02X%02X de=%02X%02X hl=%02X%02X sp=%04X "
-                                 "ly=%02X stat=%02X lcdc=%02X lyc=%02X if=%02X ie=%02X div=%02X\n",
+                    std::println(stderr,
+                                 "MOONEYE_FAIL pc={:04X} af={:02X}{:02X} bc={:02X}{:02X} de={:02X}{:02X} "
+                                 "hl={:02X}{:02X} sp={:04X} ly={:02X} stat={:02X} lcdc={:02X} lyc={:02X} "
+                                 "if={:02X} ie={:02X} div={:02X}",
                                  state.pc, state.a, state.f, state.b, state.c, state.d, state.e, state.h,
                                  state.l, state.sp,
                                  bus_.read(0xFF44), bus_.read(0xFF41), bus_.read(0xFF40), bus_.read(0xFF45),

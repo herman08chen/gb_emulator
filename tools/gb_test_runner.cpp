@@ -16,6 +16,12 @@
 //   --blargg-memory     stop when a Blargg test reports through cartridge RAM:
 //                       signature DE B0 61 at $A001-$A003 and a status other
 //                       than $80 (running) at $A000; status 0 is a pass.
+//   --blargg-text-length N
+//                       with --blargg-memory: also stop ("memory_text") once
+//                       the $A004 text holds N characters. For a ROM whose
+//                       output is compared with a reference prefix instead of
+//                       its own verdict (oam_bug single 7, see
+//                       tools/ppu_test_suite.py).
 //   --max-cycles N      hard T-cycle budget (default 200,000,000). Reaching it
 //                       is reported as "timeout".
 //
@@ -69,7 +75,7 @@ class crc32_table {
                                        std::size_t begin) const {
         crc ^= 0xFFFFFFFFu;
         for (std::size_t i = begin; i < data.size(); ++i) {
-            crc = table_.at((crc ^ data[i]) & 0xFFu) ^ (crc >> 8u);
+            crc = table_.at((crc ^ data.at(i)) & 0xFFu) ^ (crc >> 8u);
         }
         return crc ^ 0xFFFFFFFFu;
     }
@@ -111,7 +117,8 @@ std::vector<std::uint8_t> encode_png(const std::vector<std::uint8_t>& pixels, co
 
     std::vector<std::uint8_t> zlib{0x78, 0x01};
     std::size_t offset = 0;
-    do {
+    // At least one block, also for empty image data.
+    while (true) {
         const std::size_t length = std::min<std::size_t>(65535, raw.size() - offset);
         const bool last = offset + length == raw.size();
         zlib.push_back(last ? 1 : 0);
@@ -122,7 +129,10 @@ std::vector<std::uint8_t> encode_png(const std::vector<std::uint8_t>& pixels, co
         zlib.insert(zlib.end(), raw.begin() + static_cast<std::ptrdiff_t>(offset),
                     raw.begin() + static_cast<std::ptrdiff_t>(offset + length));
         offset += length;
-    } while (offset < raw.size());
+        if (offset >= raw.size()) {
+            break;
+        }
+    }
     std::uint32_t a = 1;
     std::uint32_t b = 0;
     for (const auto byte : raw) {
@@ -207,11 +217,12 @@ int main(int argc, char** argv) {
         std::string serial_pass;
         std::string serial_fail;
         bool blargg_memory = false;
+        std::size_t blargg_text_length = 0;
         bool dmg_shades = false;
         auto model = gb::emulator_t::model_preference::automatic;
         for (int i = 2; i < argc; ++i) {
             const std::string_view arg = argv[i];
-            auto value = [&]() -> std::string_view {
+            auto value = [&] -> std::string_view {
                 if (i + 1 >= argc) {
                     throw std::invalid_argument(std::string(arg) + " requires a value");
                 }
@@ -231,6 +242,8 @@ int main(int argc, char** argv) {
                 serial_fail = value();
             } else if (arg == "--blargg-memory") {
                 blargg_memory = true;
+            } else if (arg == "--blargg-text-length") {
+                blargg_text_length = static_cast<std::size_t>(parse_u64(value()));
             } else if (arg == "--dmg-shades") {
                 dmg_shades = true;
             } else if (arg == "--model") {
@@ -305,6 +318,22 @@ int main(int argc, char** argv) {
                     }
                     break;
                 }
+                if (blargg_text_length != 0 && bus.debug_read_cartridge_ram(1) == 0xDE &&
+                    bus.debug_read_cartridge_ram(2) == 0xB0 && bus.debug_read_cartridge_ram(3) == 0x61) {
+                    std::string text;
+                    for (std::size_t i = 4; i < blargg_text_end && text.size() < blargg_text_length; ++i) {
+                        const auto c = bus.debug_read_cartridge_ram(i);
+                        if (c == 0) {
+                            break;
+                        }
+                        text += static_cast<char>(c);
+                    }
+                    if (text.size() >= blargg_text_length) {
+                        stop_reason = "memory_text";
+                        serial += text;
+                        break;
+                    }
+                }
             }
             if (until_ldbb && emulator.cpu().instructions_retired() != retired && opcode == 0x40 &&
                 emulator.cpu().program_counter() == static_cast<std::uint16_t>(pc + 1)) {
@@ -357,7 +386,7 @@ int main(int argc, char** argv) {
                 constexpr std::array<std::uint8_t, 4> grey{0xFF, 0xAA, 0x55, 0x00};
                 std::vector<std::uint8_t> pixels(frame.size());
                 for (std::size_t i = 0; i < frame.size(); ++i) {
-                    pixels[i] = grey.at(frame[i] & 3u);
+                    pixels.at(i) = grey.at(frame.at(i) & 3u);
                 }
                 png = encode_png(pixels, gb::ppu_t::width, gb::ppu_t::height, 1);
             }

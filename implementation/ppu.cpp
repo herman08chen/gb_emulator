@@ -1,6 +1,7 @@
 #include "ppu.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "memory_bus.h"
 
@@ -164,11 +165,11 @@ void ppu_t::receive_register_writes() noexcept {
             break;
         }
         pending_.at(pending_count_++) = {writes.at(i).index, writes.at(i).value,
-                                         static_cast<u8>(latency), false};
+                                         static_cast<u8>(latency), false,};
         if (cgb_hw_ && writes.at(i).index == io_lcdc && pending_count_ < pending_.size()) {
             // The object fetcher's view of LCDC.2 has its own latency.
             pending_.at(pending_count_++) = {io_obj_size, writes.at(i).value,
-                                             static_cast<u8>(cgb_latency_obj_size), false};
+                                             static_cast<u8>(cgb_latency_obj_size), false,};
         }
     }
 
@@ -261,7 +262,13 @@ void ppu_t::apply_register_write(const pending_write& write) noexcept {
     case io_bgp:
     case io_obp0:
     case io_obp1: {
-        u8& palette = write.index == io_bgp ? bgp_ : (write.index == io_obp0 ? obp0_ : obp1_);
+        u8* palette_register = &obp1_;
+        if (write.index == io_bgp) {
+            palette_register = &bgp_;
+        } else if (write.index == io_obp0) {
+            palette_register = &obp0_;
+        }
+        u8& palette = *palette_register;
         if (write.settle || cgb_hw_) {
             // The old | new conflict value is a DMG effect.
             palette = write.value;
@@ -608,7 +615,7 @@ void ppu_t::transfer_dot(transfer_state& t, const bool commit) noexcept {
 
     render_pixel(t, commit);
     fetcher_dot(t);
-    if (t.position == static_cast<int>(width)) {
+    if (std::cmp_equal(t.position, width)) {
         t.transferring = false;
     }
 }
@@ -765,7 +772,7 @@ bool ppu_t::object_dot(transfer_state& t) const noexcept {
         {
             const bool by_x = bus_.object_priority_by_x();
             const u8 palette = cgb_mode_ ? static_cast<u8>(t.object_flags & attr_cgb_palette)
-                                         : static_cast<u8>((t.object_flags & attr_palette) != 0 ? 1 : 0);
+                                         : static_cast<u8>((t.object_flags & attr_palette) != 0);
             for (unsigned i = 0; i < 8; ++i) {
                 const unsigned source = (t.object_flags & attr_xflip) != 0 ? 7u - i : i;
                 const u8 color = tile_pixel(t.object_low, t.object_high, source);
@@ -925,8 +932,8 @@ void ppu_t::fetcher_dot(transfer_state& t) const noexcept {
             // CGB attributes travel with each pixel: palette, priority and
             // horizontal flip (applied when the row enters the FIFO).
             const bool xflip = (t.fetch_attr & attr_xflip) != 0;
-            const auto extra = static_cast<unsigned>(((t.fetch_attr & attr_cgb_palette) << 2u) |
-                                                     (t.fetch_attr & attr_bg_priority));
+            const unsigned extra = ((t.fetch_attr & attr_cgb_palette) << 2u) |
+                                   (t.fetch_attr & attr_bg_priority);
             for (unsigned i = 0; i < 8; ++i) {
                 t.bg_fifo.at(i) =
                     static_cast<u8>(tile_pixel(t.fetch_low, t.fetch_high, xflip ? 7u - i : i) | extra);
@@ -963,7 +970,7 @@ void ppu_t::render_pixel(transfer_state& t, const bool commit) noexcept {
     object_pixel obj{};
     if (t.obj_fifo_size != 0) {
         obj = t.obj_fifo.front();
-        std::shift_left(t.obj_fifo.begin(), t.obj_fifo.end(), 1);
+        std::ranges::shift_left(t.obj_fifo, 1);
         --t.obj_fifo_size;
     }
 
@@ -981,7 +988,7 @@ void ppu_t::render_pixel(transfer_state& t, const bool commit) noexcept {
         }
     }
     t.window_being_fetched = false;
-    if (t.position < 0 || t.position >= static_cast<int>(width)) {
+    if (t.position < 0 || std::cmp_greater_equal(t.position, width)) {
         ++t.position;
         return;
     }
@@ -1014,7 +1021,7 @@ void ppu_t::write_pixel(const unsigned x, const u8 bg_pixel, const object_pixel&
             back_rgb_.at(index) = bus_.cram_color(true, obj.palette, obj.color);
         } else {
             back_.at(index) = static_cast<u8>(bg_color);
-            back_rgb_.at(index) = bus_.cram_color(false, (bg_pixel >> 2u) & 7u, bg_color);
+            back_rgb_.at(index) = bus_.cram_color(false, (static_cast<unsigned>(bg_pixel) >> 2u) & 7u, bg_color);
         }
         return;
     }
@@ -1023,7 +1030,7 @@ void ppu_t::write_pixel(const unsigned x, const u8 bg_pixel, const object_pixel&
     const unsigned bg = (lcdc & lcdc_bg_enable) != 0 ? bg_color : 0u;
     u8 shade = palette_shade(bgp_, bg);
     bool use_obj = false;
-    if (obj_visible && !(obj.behind_bg && bg != 0)) {
+    if (obj_visible && (!obj.behind_bg || bg == 0)) {
         shade = palette_shade(obj.palette != 0 ? obp1_ : obp0_, obj.color);
         use_obj = true;
     }
@@ -1123,7 +1130,7 @@ void ppu_t::update_status() noexcept {
     if (lcd_on_) {
         const int compared = ly_for_comparison();
         if (compared >= 0) {
-            lyc_match_ = static_cast<unsigned>(compared) == bus_.read_ppu(reg_lyc);
+            lyc_match_ = std::cmp_equal(compared, bus_.read_ppu(reg_lyc));
         } else if (!cgb_hw_) {
             // While the comparator is invalid the DMG clears the flag; the
             // CGB-D/E keeps the previous value (SameBoy GB_STAT_update).

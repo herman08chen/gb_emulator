@@ -281,7 +281,7 @@ void memory_bus_t::write_io(const u16 address, const u8 value) noexcept {
         io_.at(address - 0xFF00u) = value;
         // Without a PPU draining the queue the oldest entry is dropped.
         if (ppu_write_count_ == ppu_writes_.size()) {
-            std::shift_left(ppu_writes_.begin(), ppu_writes_.end(), 1);
+            std::ranges::shift_left(ppu_writes_, 1);
             --ppu_write_count_;
         }
         ppu_writes_.at(ppu_write_count_++) = {static_cast<u8>(address - 0xFF00u), value};
@@ -508,14 +508,14 @@ bool memory_bus_t::oam_scan_hits(const u16 address) const noexcept {
 }
 
 memory_bus_t::u16 memory_bus_t::oam_word(const std::size_t row, const unsigned index) const noexcept {
-    const std::size_t offset = (row * 8u) + (index * 2u);
+    const std::size_t offset = (row * 8u) + (static_cast<std::size_t>(index) * 2u);
     return static_cast<u16>(static_cast<unsigned>(oam_.at(offset)) |
                             (static_cast<unsigned>(oam_.at(offset + 1u)) << 8u));
 }
 
 void memory_bus_t::set_oam_word(const std::size_t row, const unsigned index,
                                  const u16 value) noexcept {
-    const std::size_t offset = (row * 8u) + (index * 2u);
+    const std::size_t offset = (row * 8u) + (static_cast<std::size_t>(index) * 2u);
     oam_.at(offset) = static_cast<u8>(value & 0xFFu);
     oam_.at(offset + 1u) = static_cast<u8>(value >> 8u);
 }
@@ -530,9 +530,9 @@ void memory_bus_t::apply_oam_write_corruption() noexcept {
     if (row == 0) {
         return;
     }
-    const u16 a = oam_word(row, 0);
-    const u16 b = oam_word(row - 1, 0);
-    const u16 c = oam_word(row - 1, 2);
+    const unsigned a = oam_word(row, 0);
+    const unsigned b = oam_word(row - 1, 0);
+    const unsigned c = oam_word(row - 1, 2);
     set_oam_word(row, 0, static_cast<u16>(((a ^ c) & (b ^ c)) ^ c));
     for (unsigned index = 1; index < 4; ++index) {
         set_oam_word(row, index, oam_word(row - 1, index));
@@ -546,9 +546,9 @@ void memory_bus_t::apply_oam_read_corruption() noexcept {
     if (row == 0) {
         return;
     }
-    const u16 a = oam_word(row, 0);
-    const u16 b = oam_word(row - 1, 0);
-    const u16 c = oam_word(row - 1, 2);
+    const unsigned a = oam_word(row, 0);
+    const unsigned b = oam_word(row - 1, 0);
+    const unsigned c = oam_word(row - 1, 2);
     set_oam_word(row, 0, static_cast<u16>(b | (a & c)));
     for (unsigned index = 1; index < 4; ++index) {
         set_oam_word(row, index, oam_word(row - 1, index));
@@ -566,10 +566,10 @@ void memory_bus_t::apply_oam_read_corruption() noexcept {
 void memory_bus_t::apply_oam_read_idu_corruption() noexcept {
     const std::size_t row = oam_scan_row_;
     if (row >= 4 && row < 19) {
-        const u16 a = oam_word(row - 2, 0);
-        const u16 b = oam_word(row - 1, 0);
-        const u16 c = oam_word(row, 0);
-        const u16 d = oam_word(row - 1, 2);
+        const unsigned a = oam_word(row - 2, 0);
+        const unsigned b = oam_word(row - 1, 0);
+        const unsigned c = oam_word(row, 0);
+        const unsigned d = oam_word(row - 1, 2);
         set_oam_word(row - 1, 0, static_cast<u16>((b & (a | c | d)) | (a & c & d)));
         for (unsigned index = 0; index < 4; ++index) {
             const u16 word = oam_word(row - 1, index);

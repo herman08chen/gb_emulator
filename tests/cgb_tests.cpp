@@ -26,10 +26,10 @@ std::vector<u8> make_rom(const u8 cgb_flag, const std::vector<u8>& program = {0x
                          const std::string_view title = "CGBTEST", const u8 old_licensee = 0x00) {
     std::vector<u8> rom(0x8000, 0x00);
     for (std::size_t i = 0; i < program.size(); ++i) {
-        rom.at(0x100 + i) = program[i];
+        rom.at(0x100 + i) = program.at(i);
     }
     for (std::size_t i = 0; i < title.size() && i < 15; ++i) {
-        rom.at(0x134 + i) = static_cast<u8>(title[i]);
+        rom.at(0x134 + i) = static_cast<u8>(title.at(i));
     }
     rom.at(0x143) = cgb_flag;
     rom.at(0x147) = 0x00; // ROM only
@@ -51,7 +51,7 @@ std::unique_ptr<emulator_t> make_emulator(const u8 cgb_flag,
     auto emulator = std::make_unique<emulator_t>();
     emulator->set_model_preference(model);
     emulator->bus().insert_cartridge(gb::cartridge_t::from_bytes(make_rom(cgb_flag, program, title, licensee)));
-    emulator->reset();
+    emulator->reset(); // NOLINT(readability-ambiguous-smartptr-reset-call): emulator_t::reset, not unique_ptr::reset
     return emulator;
 }
 
@@ -205,7 +205,7 @@ void test_wram_banking() {
         bus.write(0xFF70, static_cast<u8>(bank));
         assert(bus.read(0xD000) == 0xA0 + bank);
         assert(bus.read(0xF000) == 0xA0 + bank); // echo of the selected bank
-        assert(bus.read(0xFF70) == (0xF8 | bank));
+        assert(bus.read(0xFF70) == (0xF8u | bank));
     }
     bus.write(0xFF70, 0x00); // bank 0 selects bank 1
     assert(bus.read(0xD000) == 0xA1 && bus.read(0xFF70) == 0xF8);
@@ -222,11 +222,11 @@ void test_wram_banking() {
 void test_palette_ram_auto_increment() {
     auto emulator = make_emulator(0xC0);
     auto& bus = emulator->bus();
-    bus.write(0xFF68, 0x80 | 0x3E);
+    bus.write(0xFF68, 0x80u | 0x3Eu);
     bus.write(0xFF69, 0x12); // index 62
     bus.write(0xFF69, 0x34); // index 63
     bus.write(0xFF69, 0x56); // wraps to index 0
-    assert(bus.read(0xFF68) == (0xC0 | 0x01));
+    assert(bus.read(0xFF68) == (0xC0u | 0x01u));
     bus.write(0xFF68, 0x3E); // no auto-increment
     assert(bus.read(0xFF69) == 0x12);
     assert(bus.read(0xFF69) == 0x12); // reads never increment
@@ -357,7 +357,7 @@ void test_hblank_dma_with_lcd_off_copies_one_block() {
     set_hdma(*emulator, 0xC000, 0x8800);
     bus.write(0xFF55, 0x83);
     emulator->run_cycles(200);
-    assert(bus.vram_byte(0, 0x0800) == 0x5A && bus.vram_byte(0, 0x080F) == (0x0F ^ 0x5A));
+    assert(bus.vram_byte(0, 0x0800) == 0x5A && bus.vram_byte(0, 0x080F) == (0x0Fu ^ 0x5Au));
     assert(bus.vram_byte(0, 0x0810) == 0x00);
     assert(bus.read(0xFF55) == 0x02);
 }
@@ -408,9 +408,9 @@ void setup_attribute_scene(emulator_t& emulator) {
     bus.write(0x8011, 0x80);
     // attributes (bank 1 map)
     bus.write(0x9800, 0x00);        // palette 0
-    bus.write(0x9801, 0x03 | 0x20); // palette 3, X flip
-    bus.write(0x9802, 0x05 | 0x40); // palette 5, Y flip
-    bus.write(0x9803, 0x02 | 0x08); // palette 2, tile from bank 1
+    bus.write(0x9801, 0x03u | 0x20u); // palette 3, X flip
+    bus.write(0x9802, 0x05u | 0x40u); // palette 5, Y flip
+    bus.write(0x9803, 0x02u | 0x08u); // palette 2, tile from bank 1
     bus.write(0x9804, 0x10);        // bit 4 is unused
     bus.write(0xFF4F, 0);
     for (u16 col = 0; col < 5; ++col) {
@@ -483,7 +483,7 @@ void test_object_priority_by_oam_index() {
     // 2, tile from bank 1). Object 0 has the lower OAM index and wins where
     // they overlap, although object 1 has the smaller X (CGB priority).
     setup_object(*emulator, 0, 16 + 40, 8 + 4, 2, 0x01);
-    setup_object(*emulator, 1, 16 + 40, 8 + 0, 2, 0x02 | 0x08);
+    setup_object(*emulator, 1, 16 + 40, 8 + 0, 2, 0x02u | 0x08u);
     emulator->bus().write(0xFF40, 0x93);
     run_frames(*emulator, 2);
     assert(pixel(*emulator, 2, 40) == color_of(2, 3, true));
@@ -595,7 +595,7 @@ void test_compatibility_palette_selection() {
     // "TETRIS" by Nintendo: checksum $DB -> combination 3 (palette 24).
     const std::string_view tetris = "TETRIS";
     for (std::size_t i = 0; i < tetris.size(); ++i) {
-        info.title[i] = static_cast<u8>(tetris[i]);
+        info.title.at(i) = static_cast<u8>(tetris.at(i));
     }
     info.old_licensee = 0x01;
     const auto t = select_palettes(info);
