@@ -358,58 +358,100 @@ void test_wave_ram_write_while_the_channel_is_running() {
     assert(changed <= 1);
 }
 
-// A retrigger of the wave channel does not reset its position: the waveform
-// continues where it stopped.
-void test_wave_retrigger_continues_the_waveform() {
-    const auto setup = [](apu_t& apu) {
-        apu.write(NR52, 0x80);
-        for (unsigned i = 0; i < 16; ++i) {
-            // Every byte has its own high nibble, so the sample that the
-            // channel plays tells its position in the wave RAM.
-            apu.write(static_cast<std::uint16_t>(WAVE + i), static_cast<std::uint8_t>(i << 4));
-        }
-        apu.write(NR51, 0x04); // The wave channel to the right output.
-        apu.write(NR30, 0x80); // The wave DAC.
-        apu.write(NR32, 0x20); // The output level.
-        apu.write(NR33, 0x00);
-        apu.write(NR34, 0x80); // The slowest frequency.
-        apu.write(NR34, 0x87); // Trigger.
-    };
-    // The channel plays the wave RAM from its start, twice.
-    apu_t reference;
-    setup(reference);
-    run(reference, 24000);
-    const auto expected = reference.take_samples();
+// Starts the wave channel with every wave RAM byte distinct (0x00, 0x11, ...)
+// at the given frequency.
+void start_wave(apu_t& apu, const unsigned frequency) {
+    apu.write(NR52, 0x80);
+    for (unsigned i = 0; i < 16; ++i) {
+        apu.write(static_cast<std::uint16_t>(WAVE + i), static_cast<std::uint8_t>(i * 0x11));
+    }
+    apu.write(NR30, 0x80);
+    apu.write(NR33, static_cast<std::uint8_t>(frequency & 0xFFu));
+    apu.write(NR34, static_cast<std::uint8_t>(0x80u | ((frequency >> 8u) & 7u)));
+}
 
-    // A retrigger in the middle of the wave does not start it again.
+// A trigger restarts the waveform: the first sample read after a retrigger is
+// sample 1 (byte 0), wherever the channel was before (Blargg cgb_sound 12,
+// "Timer period or phase resetting"). On a CGB the CPU reads the byte the
+// channel is reading from any wave RAM address.
+void test_wave_retrigger_restarts_the_waveform() {
     apu_t apu;
-    setup(apu);
-    run(apu, 12000);
-    apu.write(NR34, 0x87); // Trigger again.
-    run(apu, 12000);
-    const auto samples = apu.take_samples();
+    apu.set_cgb(true);
+    start_wave(apu, 0x7F0); // A period of 16 2 MHz clocks (32 T-cycles).
+    run(apu, 32 * 21);      // Well into the waveform: byte 5 or so.
+    assert(apu.read(WAVE + 0x0F) != 0x00);
+    apu.write(NR34, 0x87);  // Retrigger.
+    // The first read comes three 2 MHz clocks after a full period.
+    run(apu, 2 * (16 + 3) + 2);
+    assert(apu.read(WAVE + 0x0F) == 0x00);
+}
 
-    assert(!expected.empty());
-    assert(!samples.empty());
-    // The second half of the waveform is the same as without the retrigger: the
-    // channel continued where it stopped. A retrigger that reset the position
-    // would play the wave from its start again.
-    // The levels that the channel plays in the second half of the wave. A
-    // retrigger that reset the position would play the wave from its start
-    // again.
-    const auto levels = [](const std::vector<std::int16_t>& values, const std::size_t from) {
-        std::vector<std::int16_t> result;
-        for (std::size_t i = from; i < values.size(); ++i) {
-            if (std::find(result.begin(), result.end(), values.at(i)) == result.end()) {
-                result.push_back(values.at(i));
+// The wave timer counts 2 MHz clocks: (2048 - frequency) of them per sample,
+// plus three before the first sample after a trigger.
+void test_wave_timer_period() {
+    apu_t apu;
+    apu.set_cgb(true);
+    start_wave(apu, 0x7F0);
+    // The first read (sample 1, byte 0) in 2 MHz clock 16 + 3 = 19, the
+    // second (sample 2, byte 1) 16 clocks later, in clock 35.
+    run(apu, 2 * 20);
+    assert(apu.read(WAVE) == 0x00);
+    run(apu, 2 * 14);
+    assert(apu.read(WAVE) == 0x00);
+    run(apu, 2);
+    assert(apu.read(WAVE) == 0x11);
+}
+
+// On a DMG the CPU reaches the wave RAM of a running wave channel only in the
+// 2 MHz clock in which the channel read a byte; it reads 0xFF otherwise. A CGB
+// always reaches the byte being read.
+void test_wave_ram_access_window_dmg_and_cgb() {
+    for (const bool cgb : {false, true}) {
+        apu_t apu;
+        apu.set_cgb(cgb);
+        start_wave(apu, 0x7FE); // A read every second 2 MHz clock.
+        unsigned blocked = 0;
+        unsigned open = 0;
+        for (unsigned i = 0; i < 64; ++i) {
+            apu.tick();
+            (apu.read(WAVE) == 0xFF ? blocked : open) += 1;
+        }
+        if (cgb) {
+            assert(blocked == 0);
+        } else {
+            // Open in one 2 MHz clock (two T-cycles) out of two.
+            assert(open >= 28 && open <= 36);
+            assert(blocked >= 28 && blocked <= 36);
+            // A write in a blocked clock is ignored as well.
+            while (apu.read(WAVE) != 0xFF) {
+                apu.tick();
+            }
+            apu.write(WAVE, 0x5A);
+            apu.write(NR30, 0x00); // Stop the channel: the RAM is plain again.
+            for (unsigned i = 0; i < 16; ++i) {
+                assert(apu.read(static_cast<std::uint16_t>(WAVE + i)) == i * 0x11);
             }
         }
-        std::sort(result.begin(), result.end());
-        return result;
-    };
-    assert(expected.size() > 2);
-    assert(samples.size() > 2);
-    assert(levels(samples, samples.size() / 2) == levels(expected, expected.size() / 2));
+    }
+}
+
+// CGB: powering the APU off clears the length counters, and the length
+// registers ignore writes while it is off (Blargg cgb_sound 08 and 11). The
+// DMG behaviour is test_power_off_keeps_the_length_counters and
+// test_length_data_loads_the_counter_while_the_apu_is_off.
+void test_cgb_power_off_clears_the_length_counters() {
+    apu_t apu;
+    apu.set_cgb(true);
+    apu.write(NR52, 0x80);
+    apu.write(NR41, 0x3E); // A length of 2.
+    apu.write(NR52, 0x00);
+    apu.write(NR41, 0x3F); // Ignored while off.
+    apu.write(NR52, 0x80);
+    apu.write(NR42, 0x08);
+    apu.write(NR44, 0xC0); // Trigger with the length enabled: 64 steps.
+    // Two length clocks would stop a channel with a length of 1 or 2.
+    run(apu, frame_sequencer_period * frame_sequencer_steps_per_length_clock * 3);
+    assert((apu.read(NR52) & 0x08u) != 0);
 }
 
 // The sweep of the first square channel calculates on a trigger and disables
@@ -773,7 +815,10 @@ int main() {
     test_wave_ram_access_while_the_channel_is_disabled();
     test_wave_ram_access_while_the_channel_is_running();
     test_wave_ram_write_while_the_channel_is_running();
-    test_wave_retrigger_continues_the_waveform();
+    test_wave_retrigger_restarts_the_waveform();
+    test_wave_timer_period();
+    test_wave_ram_access_window_dmg_and_cgb();
+    test_cgb_power_off_clears_the_length_counters();
     test_sweep_overflow_disables_the_channel();
     test_sweep_iteration_disables_the_channel();
     test_sweep_decrease_wraps_around();

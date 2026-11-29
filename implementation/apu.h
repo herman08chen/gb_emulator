@@ -25,13 +25,25 @@ namespace gb {
 //   copy of the frequency and overflows on a trigger and while the sweep timer
 //   runs,
 // * the noise channel has a 15 bit LFSR whose width can be switched to 7 bits,
-// * the wave channel can only read and write its RAM while it is disabled or in
-//   the cycle in which it reads a sample.
+// * the wave channel has a timer clocked at 2 MHz. A trigger restarts the
+//   waveform at its first sample after a delay of three timer clocks. While the
+//   channel runs, the CPU reaches only the wave RAM byte the channel is
+//   reading: on a DMG only in the 2 MHz clock in which the channel read it
+//   (0xFF and ignored writes otherwise), on a CGB at any time.
+//
+// The CGB sound unit differs in its power-off behaviour: powering the APU off
+// clears the length counters, and the length registers ignore writes while it
+// is off.
 class apu_t {
   public:
     using u8 = std::uint8_t;
     using u16 = std::uint16_t;
     void reset() noexcept;
+    // Selects the CGB sound unit behaviour (wave RAM access, length counters
+    // across power-off). Takes effect immediately; reset() keeps it.
+    void set_cgb(bool cgb) noexcept {
+        cgb_ = cgb;
+    }
     void tick();
     [[nodiscard]] u8 read(u16 address) const noexcept;
     void write(u16 address, u8 value) noexcept;
@@ -56,10 +68,10 @@ class apu_t {
         io.value(sweep_completed_addend_);
         io.value(wave_position_);
         io.value(wave_countdown_);
-        io.value(wave_accessible_);
-        io.value(wave_window_);
-        io.value(wave_reset_);
-        io.value(wave_phase_);
+        io.value(wave_just_read_);
+        io.value(wave_sample_byte_);
+        io.value(clock_2mhz_);
+        io.value(cgb_);
         io.value(frame_divider_);
         io.value(tick_count_);
         io.value(frame_step_);
@@ -102,18 +114,19 @@ class apu_t {
     unsigned sweep_shadow_{};
     unsigned sweep_addend_{};
     unsigned sweep_completed_addend_{};
-    // The 4-bit sample the wave channel plays back, the number of T-cycles
-    // until it reads the next one, and whether the wave RAM can be accessed
-    // in the current cycle. The wave RAM of a running wave channel can only
-    // be read and written in the cycle in which the channel reads a sample.
+    // The wave channel: the index (0..31) of the 4-bit sample it plays, its
+    // timer in 2 MHz clocks (it reads the next sample in the clock after the
+    // timer reached zero and reloads it with 2047 - frequency), the byte of
+    // wave RAM it read last (its sample buffer) and whether it read that byte
+    // in the most recent 2 MHz clock.
     unsigned wave_position_{};
     unsigned wave_countdown_{};
-    // The number of T-cycles in which the wave RAM of a running wave channel
-    // can still be accessed after the channel has read a sample.
-    unsigned wave_accessible_{};
-    unsigned wave_window_{1};
-    bool wave_reset_{false};
-    int wave_phase_{};
+    bool wave_just_read_{false};
+    u8 wave_sample_byte_{};
+    // The APU's 2 MHz clock: toggles every T-cycle, ticks on every second one.
+    bool clock_2mhz_{false};
+    // CGB sound unit (see set_cgb()).
+    bool cgb_{false};
     // The frame sequencer: a divider of 8192 T-cycles and the step 0..7.
     unsigned frame_divider_{};
     unsigned long long tick_count_{};
@@ -131,7 +144,9 @@ class apu_t {
     void sweep_calculate() noexcept;
     void sweep_trigger() noexcept;
     [[nodiscard]] unsigned sweep_frequency() const noexcept;
-    [[nodiscard]] unsigned wave_period(unsigned frequency) const noexcept;
+    [[nodiscard]] unsigned wave_frequency() const noexcept;
+    void tick_wave_2mhz() noexcept;
+    void corrupt_wave_ram_on_retrigger() noexcept;
     void update_envelope(unsigned channel) noexcept;
     [[nodiscard]] bool dac_enabled(unsigned channel) const noexcept;
 };

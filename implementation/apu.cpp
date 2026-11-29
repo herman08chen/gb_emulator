@@ -90,7 +90,9 @@ void apu_t::reset() noexcept {
     sweep_timer_ = 0;
     wave_position_ = 0;
     wave_countdown_ = 0;
-    wave_accessible_ = 0;
+    wave_just_read_ = false;
+    wave_sample_byte_ = 0;
+    clock_2mhz_ = false;
     frame_divider_ = 0;
     frame_step_ = 0;
     sample_phase_ = 0;
@@ -122,11 +124,11 @@ apu_t::u8 apu_t::read(const u16 address) const noexcept {
                               (active_.at(CHANNEL_NOISE) ? 8u : 0u));
     }
     if (address >= 0xFF30 && address <= 0xFF3F) {
-        // The wave RAM of a running wave channel can only be read in the cycle
-        // in which the channel reads a sample. The byte that is read is the
-        // one the channel reads, not the one that is addressed.
+        // While the wave channel runs, the CPU reaches the byte the channel
+        // reads, not the one it addresses. A DMG only connects it in the 2 MHz
+        // clock in which the channel read that byte and reads 0xFF otherwise.
         if (active_.at(CHANNEL_WAVE)) {
-            if (wave_accessible_ == 0) {
+            if (!cgb_ && !wave_just_read_) {
                 return 0xFF;
             }
             return regs_.at(0x20u + (wave_position_ / 2u));
@@ -154,14 +156,19 @@ void apu_t::write(const u16 address, const u8 value) noexcept {
             active_.fill(false);
             // On DMG hardware the length counters are not affected by the
             // power off: they keep their value and they are not clocked while
-            // the APU is off.
+            // the APU is off. The CGB clears them.
+            if (cgb_) {
+                length_.fill(0);
+                length_data_.fill(0);
+            }
             length_enabled_.fill(false);
             envelope_timer_.fill(0);
             volume_.fill(0);
             sweep_timer_ = 0;
             wave_position_ = 0;
             wave_countdown_ = 0;
-            wave_accessible_ = 0;
+            wave_just_read_ = false;
+            wave_sample_byte_ = 0;
             noise_lfsr_ = 0x7FFF;
             frame_divider_ = 0;
             frame_step_ = 0;
@@ -170,12 +177,12 @@ void apu_t::write(const u16 address, const u8 value) noexcept {
         return;
     }
     if (address >= 0xFF30 && address <= 0xFF3F) {
-        // The wave RAM of a running wave channel can only be written in the
-        // cycle in which the channel reads a sample. The byte that is written
-        // is the one the channel reads, not the one that is addressed.
+        // While the wave channel runs, a write goes to the byte the channel
+        // reads (see read()); a DMG ignores it outside the 2 MHz clock in
+        // which the channel read that byte.
         if (!active_.at(CHANNEL_WAVE)) {
             regs_.at(address - 0xFF10) = value;
-        } else if (wave_accessible_ > 0) {
+        } else if (cgb_ || wave_just_read_) {
             regs_.at(0x20u + (wave_position_ / 2u)) = value;
         }
         return;
@@ -187,10 +194,13 @@ void apu_t::write(const u16 address, const u8 value) noexcept {
     const bool powered = (static_cast<unsigned>(regs_.at(REG_NR52)) & 0x80u) != 0;
     const u8 stored = static_cast<u8>(value & writable_masks.at(index));
     if (!powered) {
-        // While the APU is off the sound registers ignore writes. The length
-        // counters are the exception: their data is written into a separate
-        // latch that the registers do not show, and the counter is loaded from
-        // it just like it is when the APU is on.
+        // While the APU is off the sound registers ignore writes. On a DMG
+        // the length counters are the exception: their data is written into a
+        // separate latch that the registers do not show, and the counter is
+        // loaded from it just like it is when the APU is on.
+        if (cgb_) {
+            return;
+        }
         for (unsigned channel = 0; channel < 4; ++channel) {
             if (index == length_register[channel]) {
                 load_length(channel, stored);
@@ -299,6 +309,7 @@ void apu_t::trigger_channel(const unsigned channel) noexcept {
         length_.at(channel) = maximum;
         length_enabled_.at(channel) = false;
     }
+    const bool was_active = active_.at(channel);
     active_.at(channel) = dac_enabled(channel);
     phase_.at(channel) = 0;
     if (channel != CHANNEL_WAVE) {
@@ -313,32 +324,61 @@ void apu_t::trigger_channel(const unsigned channel) noexcept {
         noise_lfsr_ = 0x7FFF;
     }
     if (channel == CHANNEL_WAVE) {
-        // A trigger does not reset the position of the wave channel: the
-        // waveform continues where it stopped.
-        const unsigned frequency =
-            static_cast<unsigned>(regs_.at(REG_NR33)) |
-            ((static_cast<unsigned>(regs_.at(REG_NR34)) & 7u) << 8u);
-        // DMG hardware corrupts the wave RAM when the channel is retriggered in
-        // the cycle before it reads a sample: a block of the wave RAM is
-        // replaced by a combination of its bytes.
-        if (active_.at(CHANNEL_WAVE) && wave_countdown_ == 0u) {
-            const unsigned offset = ((wave_position_ + 1u) >> 1u) & 0x0Fu;
-            if (offset < 4u) {
-                regs_.at(0x20u) = regs_.at(0x20u + offset);
-            } else {
-                const u8 first = regs_.at(0x20u);
-                const u8 block = regs_.at(0x20u + (offset & ~3u));
-                const u8 last = regs_.at(0x20u + offset);
-                regs_.at(0x20u + (offset & ~3u)) =
-                    static_cast<u8>((first & block) | (first & last) | (block & last));
-                for (unsigned i = 0; i < 4; ++i) {
-                    regs_.at(0x20u + i) = regs_.at(0x20u + (offset & ~3u) + i);
-                }
-            }
+        // DMG hardware corrupts the wave RAM when the channel is retriggered
+        // in the 2 MHz clock before it reads a sample.
+        const bool reading_next = was_active && wave_countdown_ == 0u;
+        if (!cgb_ && reading_next) {
+            corrupt_wave_ram_on_retrigger();
         }
-        wave_countdown_ = std::max(1u, 2u * (2048u - frequency));
-        wave_accessible_ = 0;
+        // The waveform restarts at its first sample. The sample buffer keeps
+        // the byte read last, unless the trigger lands on a read.
+        wave_position_ = 0;
+        if (reading_next) {
+            wave_sample_byte_ = regs_.at(0x20u);
+        }
+        // The first read comes three 2 MHz clocks later than a period.
+        wave_countdown_ = (wave_frequency() ^ 0x7FFu) + 3u;
+        wave_just_read_ = false;
     }
+}
+
+// The wave RAM corruption of a DMG retrigger (SameBoy, measured on DMG and
+// MGB): the block of four bytes holding the next sample is copied to the
+// start of the wave RAM; within the first block only the byte is copied. The
+// first byte of the copied block becomes the bitwise majority of the first
+// byte of wave RAM, the block's first byte and the next sample's byte.
+void apu_t::corrupt_wave_ram_on_retrigger() noexcept {
+    const unsigned offset = ((wave_position_ + 1u) >> 1u) & 0x0Fu;
+    if (offset < 4u) {
+        regs_.at(0x20u) = regs_.at(0x20u + offset);
+        return;
+    }
+    const unsigned block = offset & ~3u;
+    const unsigned a = regs_.at(0x20u);
+    const unsigned b = regs_.at(0x20u + block);
+    const unsigned c = regs_.at(0x20u + offset);
+    regs_.at(0x20u + block) = static_cast<u8>((a & b) | (a & c) | (b & c));
+    for (unsigned i = 0; i < 4; ++i) {
+        regs_.at(0x20u + i) = regs_.at(0x20u + block + i);
+    }
+}
+
+unsigned apu_t::wave_frequency() const noexcept {
+    return static_cast<unsigned>(regs_.at(REG_NR33)) |
+           ((static_cast<unsigned>(regs_.at(REG_NR34)) & 7u) << 8u);
+}
+
+// One 2 MHz clock of the wave channel timer.
+void apu_t::tick_wave_2mhz() noexcept {
+    if (wave_countdown_ != 0u) {
+        --wave_countdown_;
+        wave_just_read_ = false;
+        return;
+    }
+    wave_countdown_ = wave_frequency() ^ 0x7FFu;
+    wave_position_ = (wave_position_ + 1u) & 31u;
+    wave_sample_byte_ = regs_.at(0x20u + (wave_position_ >> 1u));
+    wave_just_read_ = true;
 }
 
 unsigned apu_t::sweep_frequency() const noexcept {
@@ -468,10 +508,8 @@ int apu_t::channel_output(const unsigned channel) const noexcept {
         return 0;
     }
     if (channel == CHANNEL_WAVE) {
-        const unsigned sample = wave_position_ & 31u;
-        const u8 packed = regs_.at(0x20u + (sample / 2u));
-        const unsigned nibble = (sample & 1u) ? (static_cast<unsigned>(packed) & 15u)
-                                             : (static_cast<unsigned>(packed) >> 4u);
+        const unsigned packed = wave_sample_byte_;
+        const unsigned nibble = (wave_position_ & 1u) != 0u ? (packed & 15u) : (packed >> 4u);
         const unsigned level = (static_cast<unsigned>(regs_.at(REG_NR32)) >> 5u) & 3u;
         if (level == 0) {
             return 0;
@@ -522,48 +560,23 @@ void apu_t::tick() {
             frame_divider_ = 0;
             clock_frame_sequencer();
         }
-        for (unsigned channel = 0; channel < 3; ++channel) {
+        for (unsigned channel = 0; channel < 2; ++channel) {
             if (!active_.at(channel)) {
                 continue;
             }
-            unsigned low = REG_NR33;
-            unsigned high = REG_NR34;
-            if (channel == CHANNEL_SQUARE1) {
-                low = REG_NR13;
-                high = REG_NR14;
-            } else if (channel == CHANNEL_SQUARE2) {
-                low = REG_NR23;
-                high = REG_NR24;
-            }
+            const unsigned low = channel == CHANNEL_SQUARE1 ? REG_NR13 : REG_NR23;
+            const unsigned high = channel == CHANNEL_SQUARE1 ? REG_NR14 : REG_NR24;
             const unsigned frequency =
                 static_cast<unsigned>(regs_.at(low)) |
                 ((static_cast<unsigned>(regs_.at(high)) & 7u) << 8u);
-            if (channel == CHANNEL_WAVE) {
-                continue;
-            }
             const unsigned period = std::max(1u, 8u * 4u * (2048u - frequency));
             if (++phase_.at(channel) >= period) {
                 phase_.at(channel) = 0;
             }
         }
-        if (active_.at(CHANNEL_WAVE)) {
-            // The wave channel reads a sample every (2048 - frequency) * 2
-            // T-cycles. The wave RAM can be accessed in the cycle in which
-            // the channel reads a sample.
-            if (wave_accessible_ > 0) {
-                --wave_accessible_;
-            }
-            if (wave_countdown_ > 0) {
-                --wave_countdown_;
-            }
-            if (wave_countdown_ == 0) {
-                const unsigned frequency =
-                    static_cast<unsigned>(regs_.at(REG_NR33)) |
-                    ((static_cast<unsigned>(regs_.at(REG_NR34)) & 7u) << 8u);
-                wave_countdown_ = std::max(1u, 2u * (2048u - frequency));
-                wave_position_ = (wave_position_ + 1u) & 31u;
-                wave_accessible_ = 1;
-            }
+        clock_2mhz_ = !clock_2mhz_;
+        if (clock_2mhz_ && active_.at(CHANNEL_WAVE)) {
+            tick_wave_2mhz();
         }
         if (active_.at(CHANNEL_NOISE)) {
             const unsigned divisor = static_cast<unsigned>(regs_.at(REG_NR43)) & 7u;

@@ -51,6 +51,7 @@ void memory_bus_t::reset(const bool boot_rom) noexcept {
     serial_bits_ = 0;
     joypad_state_ = 0xFF;
     serial_output_.clear();
+    apu_.set_cgb(cgb_hardware());
     apu_.reset();
     ppu_mode_ = 0;
     lcd_enabled_ = false;

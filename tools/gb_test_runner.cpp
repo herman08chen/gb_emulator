@@ -45,6 +45,9 @@
 #include <vector>
 
 namespace {
+// Blargg tests write their text from $A004 up to a terminating zero; the
+// whole 8 KiB cartridge RAM bank can hold it.
+constexpr std::size_t blargg_text_end = 0x2000;
 
 // ---------------------------------------------------------------------------
 // Minimal PNG encoder: 8-bit greyscale, zlib "stored" (uncompressed) deflate
@@ -293,7 +296,7 @@ int main(int argc, char** argv) {
                 if (bus.debug_read_cartridge_ram(1) == 0xDE && bus.debug_read_cartridge_ram(2) == 0xB0 &&
                     bus.debug_read_cartridge_ram(3) == 0x61 && bus.debug_read_cartridge_ram(0) != 0x80) {
                     stop_reason = bus.debug_read_cartridge_ram(0) == 0 ? "memory_pass" : "memory_fail";
-                    for (std::size_t i = 4; i < 0x400; ++i) {
+                    for (std::size_t i = 4; i < blargg_text_end; ++i) {
                         const auto c = bus.debug_read_cartridge_ram(i);
                         if (c == 0) {
                             break;
@@ -322,7 +325,7 @@ int main(int argc, char** argv) {
             const auto& bus = emulator.bus();
             if (bus.debug_read_cartridge_ram(1) == 0xDE && bus.debug_read_cartridge_ram(2) == 0xB0 &&
                 bus.debug_read_cartridge_ram(3) == 0x61) {
-                for (std::size_t i = 4; i < 0x400; ++i) {
+                for (std::size_t i = 4; i < blargg_text_end; ++i) {
                     const auto c = bus.debug_read_cartridge_ram(i);
                     if (c == 0) {
                         break;
