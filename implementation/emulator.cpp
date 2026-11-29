@@ -179,7 +179,8 @@ emulator_t::run_result emulator_t::run_headless(const run_options& options) {
 namespace {
 constexpr std::array<char, 8> state_magic{'G', 'B', 'S', 'T', 'A', 'T', 'E', '1'};
 // Bump when the layout of any serialize() changes.
-constexpr std::uint32_t state_version = 1;
+// 2: the APU wave channel state changed (2 MHz timer, sample buffer, model).
+constexpr std::uint32_t state_version = 2;
 } // namespace
 
 std::string emulator_t::rom_identity() const {
