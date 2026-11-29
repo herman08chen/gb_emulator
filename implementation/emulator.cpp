@@ -75,6 +75,7 @@ void emulator_t::cpu_phase() {
     const auto phase = cpu_clock_ & 3u;
     ++cpu_clock_;
     if (bus_.cpu_stalled()) {
+        bus_.cpu_stall_tick();
         return;
     }
     // HALT wake-up sampling (SameBoy GB_cpu_run). A halted DMG samples IF/IE

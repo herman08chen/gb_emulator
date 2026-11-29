@@ -276,6 +276,15 @@ void set_hdma(emulator_t& emulator, const u16 source, const u16 dest) {
     bus.write(0xFF54, static_cast<u8>(dest & 0xFFu));
 }
 
+// Runs until a requested VRAM DMA starts. The test program is JR -2 (an
+// opcode fetch every 3 M-cycles), so that takes at most 12 dots.
+void wait_for_dma_start(emulator_t& emulator) {
+    for (unsigned dots = 0; !emulator.bus().cpu_stalled(); ++dots) {
+        assert(dots <= 12);
+        emulator.run_cycles(1);
+    }
+}
+
 void test_general_purpose_dma() {
     auto emulator = make_emulator(0xC0);
     lcd_off(*emulator);
@@ -285,8 +294,11 @@ void test_general_purpose_dma() {
     // The low four address bits are ignored.
     set_hdma(*emulator, 0xC10F, 0x8207);
     bus.write(0xFF55, 0x01); // 2 blocks, general purpose
-    assert(bus.cpu_stalled());
+    // The transfer runs at the CPU's next opcode fetch, not on the write
+    // (SameBoy GB_cpu_run; Mealybug hdma_timing-C).
+    assert(!bus.cpu_stalled());
     assert((bus.read(0xFF55) & 0x80u) == 0);
+    wait_for_dma_start(*emulator);
     unsigned dots = 0;
     while (bus.cpu_stalled()) {
         emulator->run_cycles(1);
@@ -303,6 +315,7 @@ void test_general_purpose_dma() {
 
     // The internal addresses continue after a transfer.
     bus.write(0xFF55, 0x00);
+    wait_for_dma_start(*emulator);
     while (bus.cpu_stalled()) {
         emulator->run_cycles(1);
     }

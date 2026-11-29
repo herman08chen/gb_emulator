@@ -372,6 +372,8 @@ def interpret_rom(r: dict) -> dict:
     elif r["kind"] == "mooneye":
         detail = {"pass": "pass signature", "fail": "fail signature",
                   "timeout": "no LD B,B breakpoint (timeout)"}.get(status, r.get("detail", status))
+        if r.get("mismatching_results") is not None and status == "fail":
+            detail = r.get("detail") or f"results {r['mismatching_results']} differ from hardware"
     else:
         tail = (r.get("serial") or "").strip().splitlines()
         detail = {"pass": "Passed", "fail": "Failed", "timeout": "no result (timeout)"}.get(status, status)

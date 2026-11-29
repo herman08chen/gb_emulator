@@ -97,6 +97,10 @@ void test_mbc3_and_mbc5() {
     assert(bus.read(0x4000) == 3);
     bus.write(0x4000, 0x08);
     bus.write(0xA000, 0x2A);
+    // RTC reads come from the latched copy: a write is visible only after
+    // the next latch (Mealybug Tearoom mbc3_rtc).
+    bus.write(0x6000, 0);
+    bus.write(0x6000, 1);
     assert(bus.read(0xA000) == 0x2A);
     bus.write(0xA000, 0x37);
     bus.write(0x6000, 0);

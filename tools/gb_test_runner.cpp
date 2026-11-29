@@ -22,6 +22,11 @@
 //                       output is compared with a reference prefix instead of
 //                       its own verdict (oam_bug single 7, see
 //                       tools/ppu_test_suite.py).
+//   --dump-memory ADDR:LEN
+//                       at the stop point, report LEN bytes from ADDR (hex)
+//                       as "memory" (hex string) in the JSON report. Used to
+//                       check individual results of Mealybug ROMs that store
+//                       them in WRAM (hdma_timing-C, see ppu_test_suite.py).
 //   --max-cycles N      hard T-cycle budget (default 200,000,000). Reaching it
 //                       is reported as "timeout".
 //
@@ -218,6 +223,8 @@ int main(int argc, char** argv) {
         std::string serial_fail;
         bool blargg_memory = false;
         std::size_t blargg_text_length = 0;
+        unsigned dump_address = 0;
+        unsigned dump_length = 0;
         bool dmg_shades = false;
         auto model = gb::emulator_t::model_preference::automatic;
         for (int i = 2; i < argc; ++i) {
@@ -244,6 +251,17 @@ int main(int argc, char** argv) {
                 blargg_memory = true;
             } else if (arg == "--blargg-text-length") {
                 blargg_text_length = static_cast<std::size_t>(parse_u64(value()));
+            } else if (arg == "--dump-memory") {
+                const auto spec = value();
+                const auto colon = spec.find(':');
+                if (colon == std::string_view::npos) {
+                    throw std::invalid_argument("--dump-memory needs ADDR:LEN");
+                }
+                dump_address = static_cast<unsigned>(std::stoul(std::string(spec.substr(0, colon)), nullptr, 16));
+                dump_length = static_cast<unsigned>(parse_u64(spec.substr(colon + 1)));
+                if (dump_address + dump_length > 0x10000u) {
+                    throw std::invalid_argument("--dump-memory range exceeds the address space");
+                }
             } else if (arg == "--dmg-shades") {
                 dmg_shades = true;
             } else if (arg == "--model") {
@@ -402,13 +420,17 @@ int main(int argc, char** argv) {
         }
 
         serial += emulator.take_serial_output();
+        std::string memory;
+        for (unsigned i = 0; i < dump_length; ++i) {
+            memory += std::format("{:02X}", emulator.bus().read(static_cast<std::uint16_t>(dump_address + i)));
+        }
         const std::string report = std::format(
             "{{\n  \"rom\": \"{}\",\n  \"stop_reason\": \"{}\",\n  \"t_cycles\": {},\n"
             "  \"frames\": {},\n  \"model\": \"{}\",\n  \"mooneye_signature\": \"{}\",\n  \"image\": \"{}\",\n"
-            "  \"serial\": \"{}\"\n}}\n",
+            "  \"serial\": \"{}\",\n  \"memory\": \"{}\"\n}}\n",
             json_escape(rom.generic_string()), stop_reason, cycles, frames_seen,
             emulator.model() == gb::hardware_model::cgb ? "cgb" : "dmg", mooneye,
-            json_escape(out_image.generic_string()), json_escape(serial));
+            json_escape(out_image.generic_string()), json_escape(serial), memory);
         if (!out_json.empty()) {
             if (out_json.has_parent_path()) {
                 std::filesystem::create_directories(out_json.parent_path());

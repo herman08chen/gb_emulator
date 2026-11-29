@@ -380,7 +380,6 @@ class mbc3 final : public banked_cartridge {
     std::array<u8, 5> rtc{};
     std::array<u8, 5> latched_rtc{};
     u8 latch_state{};
-    bool latched{};
     std::uint64_t rtc_cycles{};
 
     static std::uint64_t wall_seconds() {
@@ -389,35 +388,69 @@ class mbc3 final : public banked_cartridge {
                                               .count());
     }
 
-    void advance_seconds(const std::uint64_t seconds) noexcept {
+    // One tick of the RTC's seconds counter. Each register counts in its own
+    // width (seconds and minutes 6 bits, hours 5 bits, days 9 bits) and
+    // carries only when it passes its normal maximum: 59 -> 0 carries, but
+    // an out-of-range value written by software (e.g. minutes = 63) wraps to
+    // 0 *without* a carry (Mealybug Tearoom mbc3_rtc, SameBoy).
+    void tick_second() noexcept {
+        auto& seconds = rtc.at(0);
+        auto& minutes = rtc.at(1);
+        auto& hours = rtc.at(2);
+        if (seconds != 59) {
+            seconds = static_cast<u8>((seconds + 1u) & 0x3Fu);
+            return;
+        }
+        seconds = 0;
+        if (minutes != 59) {
+            minutes = static_cast<u8>((minutes + 1u) & 0x3Fu);
+            return;
+        }
+        minutes = 0;
+        if (hours != 23) {
+            hours = static_cast<u8>((hours + 1u) & 0x1Fu);
+            return;
+        }
+        hours = 0;
+        unsigned days = static_cast<unsigned>(rtc.at(3)) | ((static_cast<unsigned>(rtc.at(4)) & 1u) << 8u);
+        days = (days + 1u) & 0x1FFu;
+        rtc.at(3) = static_cast<u8>(days & 0xFFu);
+        unsigned high = (static_cast<unsigned>(rtc.at(4)) & 0xFEu) | (days >> 8u);
+        if (days == 0) {
+            high |= 0x80u; // day counter carry
+        }
+        rtc.at(4) = static_cast<u8>(high);
+    }
+
+    // Advances a running RTC by whole seconds (catch-up after loading a
+    // battery save). Out-of-range registers are stepped one second at a time
+    // until they are back in range (at most about 32 hours of steps); after
+    // that the result is computed directly.
+    void advance_seconds(std::uint64_t seconds) noexcept {
         if ((rtc.at(4) & 0x40u) != 0) {
             return;
         }
-        // O(1) equivalent of the previous per-second cascade. Day counter bit9
-        // overflow sets DH.carry and continues; excess days wrap modulo 512.
+        while (seconds != 0 && (rtc.at(0) > 59 || rtc.at(1) > 59 || rtc.at(2) > 23)) {
+            tick_second();
+            --seconds;
+        }
         const unsigned days =
             static_cast<unsigned>(rtc.at(3)) | ((static_cast<unsigned>(rtc.at(4)) & 1u) << 8u);
         const unsigned seconds_today = static_cast<unsigned>(rtc.at(0)) +
                                        (static_cast<unsigned>(rtc.at(1)) * 60u) +
                                        (static_cast<unsigned>(rtc.at(2)) * 3600u);
-        const std::uint64_t elapsed_days = seconds / 86'400;
-        const auto remaining_seconds = static_cast<unsigned>(seconds % 86'400);
-        const unsigned summed_seconds = seconds_today + remaining_seconds;
-        const std::uint64_t day_carry = summed_seconds / 86'400u;
-        const unsigned next_seconds = summed_seconds % 86'400u;
-        const std::uint64_t next_days = static_cast<std::uint64_t>(days) + elapsed_days + day_carry;
+        const std::uint64_t total = seconds_today + seconds;
+        const std::uint64_t next_days = days + (total / 86'400u);
+        const auto next_seconds = static_cast<unsigned>(total % 86'400u);
         rtc.at(0) = static_cast<u8>(next_seconds % 60);
         rtc.at(1) = static_cast<u8>((next_seconds / 60) % 60);
         rtc.at(2) = static_cast<u8>(next_seconds / 3600);
+        rtc.at(3) = static_cast<u8>(next_days & 0xFFu);
+        unsigned high = (static_cast<unsigned>(rtc.at(4)) & 0xC0u) | ((next_days >> 8u) & 1u);
         if (next_days > 0x1FF) {
-            const auto wrapped = static_cast<unsigned>(next_days & 0x1FFu);
-            rtc.at(3) = static_cast<u8>(wrapped & 0xFFu);
-            rtc.at(4) = static_cast<u8>((static_cast<unsigned>(rtc.at(4)) & 0x40u) | 0x80u |
-                                        ((wrapped >> 8u) & 1u));
-        } else {
-            rtc.at(3) = static_cast<u8>(next_days & 0xFFu);
-            rtc.at(4) = static_cast<u8>((rtc.at(4) & 0xC0u) | ((next_days >> 8u) & 1u));
+            high |= 0x80u;
         }
+        rtc.at(4) = static_cast<u8>(high);
     }
 
   public:
@@ -429,7 +462,6 @@ class mbc3 final : public banked_cartridge {
         io.value(rtc);
         io.value(latched_rtc);
         io.value(latch_state);
-        io.value(latched);
         io.value(rtc_cycles);
     }
     using banked_cartridge::banked_cartridge;
@@ -457,7 +489,9 @@ class mbc3 final : public banked_cartridge {
                 return ram_byte((static_cast<std::size_t>(bank) * 0x2000) + address - 0xA000);
             }
             if (ram_select >= 0x08 && ram_select <= 0x0C) {
-                return (latched ? latched_rtc : rtc).at(ram_select - 0x08);
+                // Reads always see the latched copy (Mealybug mbc3_rtc:
+                // a written value is not readable until the next latch).
+                return latched_rtc.at(ram_select - 0x08);
             }
         }
         return 0xFF;
@@ -478,7 +512,6 @@ class mbc3 final : public banked_cartridge {
         } else if (address < 0x8000) {
             if (latch_state == 0 && value == 1) {
                 latched_rtc = rtc;
-                latched = true;
             }
             latch_state = value;
         } else if (address >= 0xA000 && address < 0xC000 && ram_enabled) {
@@ -487,15 +520,20 @@ class mbc3 final : public banked_cartridge {
                 const auto bank = bank_count > 0 ? (ram_select % bank_count) : 0;
                 set_ram_byte((static_cast<std::size_t>(bank) * 0x2000) + address - 0xA000, value);
             } else if (ram_select >= 0x08 && ram_select <= 0x0C) {
+                // The registers keep only their implemented bits; values out
+                // of the normal range are stored as written (see
+                // tick_second()). Writing the seconds also restarts the
+                // sub-second divider.
                 switch (ram_select) {
                 case 0x08:
-                    rtc.at(0) = static_cast<u8>(value % 60);
+                    rtc.at(0) = static_cast<u8>(static_cast<unsigned>(value) & 0x3Fu);
+                    rtc_cycles = 0;
                     break;
                 case 0x09:
-                    rtc.at(1) = static_cast<u8>(value % 60);
+                    rtc.at(1) = static_cast<u8>(static_cast<unsigned>(value) & 0x3Fu);
                     break;
                 case 0x0A:
-                    rtc.at(2) = static_cast<u8>(value % 24);
+                    rtc.at(2) = static_cast<u8>(static_cast<unsigned>(value) & 0x1Fu);
                     break;
                 case 0x0B:
                     rtc.at(3) = value;
@@ -515,7 +553,7 @@ class mbc3 final : public banked_cartridge {
         }
         if (++rtc_cycles >= 4'194'304) {
             rtc_cycles = 0;
-            advance_seconds(1);
+            tick_second();
         }
     }
     void load_save(const std::filesystem::path& path) override {

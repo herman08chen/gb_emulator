@@ -115,6 +115,69 @@ void test_mbc3_rtc_day_overflow_wrap() {
     assert((read_rtc(*cart, 0x0C) & 0x80u) != 0);
     std::filesystem::remove(path);
 }
+
+// Catch-up after loading a battery save starts from out-of-range registers as
+// written by software: minutes = 63 wraps to 0 on the next minute carry
+// without carrying into the hours (Mealybug mbc3_rtc rule). A plain
+// "total seconds" computation would give 01:04:01 instead.
+void test_mbc3_rtc_catch_up_from_out_of_range_registers() {
+    constexpr std::size_t ram_size = 0x2000;
+    constexpr std::size_t save_size = ram_size + 5 + sizeof(std::uint64_t);
+    constexpr std::uint64_t jump = 2;
+    const auto path = std::filesystem::temp_directory_path() / "gb_mbc3_rtc_out_of_range.sav";
+    {
+        std::vector<std::uint8_t> save(save_size, 0);
+        save.at(ram_size + 0) = 59; // seconds
+        save.at(ram_size + 1) = 63; // minutes (out of range)
+        const auto now =
+            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
+                                           std::chrono::system_clock::now().time_since_epoch())
+                                           .count());
+        const std::uint64_t stamped = now - jump;
+        for (unsigned i = 0; i < sizeof(stamped); ++i) {
+            save.at(ram_size + 5 + i) = static_cast<std::uint8_t>((stamped >> (i * 8)) & 0xFFu);
+        }
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        output.write(reinterpret_cast<const char*>(save.data()),
+                     static_cast<std::streamsize>(save.size()));
+        assert(output);
+    }
+    auto cart = gb::cartridge_t::from_bytes(make_rom(0x10, 0x00, 0x02));
+    cart->load_save(path);
+    latch_rtc(*cart);
+    assert(read_rtc(*cart, 0x0A) == 0); // hours: no carry from minutes 63
+    assert(read_rtc(*cart, 0x09) == 0); // minutes 63 -> 0
+    const auto seconds = read_rtc(*cart, 0x08);
+    assert(seconds >= 1 && seconds <= 2); // 59 -> 0 -> 1 (+1 if the wall clock ticked)
+    std::filesystem::remove(path);
+}
+
+// Register widths and the latch (Mealybug mbc3_rtc "register sizes" and
+// "written value is not readable until latched").
+void test_mbc3_rtc_register_widths_and_latch() {
+    auto cart = gb::cartridge_t::from_bytes(make_rom(0x10, 0x00, 0x02));
+    const auto write_rtc = [&](const std::uint8_t reg, const std::uint8_t value) {
+        cart->write(0x0000, 0x0A);
+        cart->write(0x4000, reg);
+        cart->write(0xA000, value);
+    };
+    write_rtc(0x0C, 0x40); // halt
+    write_rtc(0x09, 0x10);
+    latch_rtc(*cart);
+    write_rtc(0x09, 0x20);
+    assert(read_rtc(*cart, 0x09) == 0x10); // not visible before the next latch
+    latch_rtc(*cart);
+    assert(read_rtc(*cart, 0x09) == 0x20);
+    write_rtc(0x08, 0xFF);
+    write_rtc(0x09, 0xFF);
+    write_rtc(0x0A, 0xFF);
+    write_rtc(0x0C, 0xFF);
+    latch_rtc(*cart);
+    assert(read_rtc(*cart, 0x08) == 0x3F);
+    assert(read_rtc(*cart, 0x09) == 0x3F);
+    assert(read_rtc(*cart, 0x0A) == 0x1F);
+    assert(read_rtc(*cart, 0x0C) == 0xC1);
+}
 } // namespace
 
 int main() {
@@ -164,5 +227,7 @@ int main() {
 
     test_mbc2_battery_save_round_trip();
     test_mbc3_rtc_day_overflow_wrap();
+    test_mbc3_rtc_catch_up_from_out_of_range_registers();
+    test_mbc3_rtc_register_widths_and_latch();
     return 0;
 }

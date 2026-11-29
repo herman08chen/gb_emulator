@@ -176,6 +176,8 @@ class cpu_t {
             return;
         }
         const u8 opcode = bus.read(pc);
+        // A pending VRAM DMA runs between the opcode fetch and the execution.
+        bus.cpu_opcode_fetched();
         if (begin_cycle_visible_instruction(opcode)) {
             return;
         }

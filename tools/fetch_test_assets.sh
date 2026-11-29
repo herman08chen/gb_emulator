@@ -15,6 +15,9 @@ clone() { # url dir revision
     fi
     git -C "$DEST/$dir" fetch --quiet --depth 1 origin "$rev" 2>/dev/null || true
     git -C "$DEST/$dir" -c advice.detachedHead=false checkout --quiet "$rev"
+    # Submodules at the revisions the pinned commit records (Mealybug's
+    # sources need mgblib).
+    git -C "$DEST/$dir" submodule --quiet update --init --recursive
 }
 
 clone https://github.com/mattcurrie/dmg-acid2.git            dmg-acid2               8a98ce731f96dde032ffb22ec36dc985d78fdb18

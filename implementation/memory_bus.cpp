@@ -80,11 +80,11 @@ void memory_bus_t::reset(const bool boot_rom) noexcept {
     hdma_length_ = 0x7F;
     hdma_hblank_mode_ = false;
     hdma_active_ = false;
-    hdma_block_active_ = false;
-    hdma_pending_hblank_ = false;
-    hdma_block_dots_ = 0;
-    hdma_block_bytes_ = 0;
-    hdma_startup_ = 0;
+    hdma_requested_ = false;
+    hdma_request_delay_ = 0;
+    hdma_stall_ = 0;
+    hdma_elapsed_ = 0;
+    hdma_bytes_left_ = 0;
     // KEY0 starts at 0 (CGB mode); the CGB boot ROM writes the cartridge's
     // CGB flag or $04 (DMG compatibility mode) before it unmaps itself.
     key0_ = 0;
@@ -741,18 +741,13 @@ void memory_bus_t::tick_dot_domain() noexcept {
         cartridge_->tick();
     }
     apu_.tick();
-    if (hdma_block_active_) {
-        // A VRAM DMA block copies one byte every two dots in both speed
-        // modes: 16 bytes in 8 M-cycles at normal speed, 16 "fast" M-cycles
-        // in double speed (Pan Docs, "Transfer Timings").
-        if (hdma_startup_ != 0) {
-            --hdma_startup_;
-        } else if ((++hdma_block_dots_ & 1u) == 0) {
-            hdma_copy_byte();
+    if (hdma_request_delay_ != 0) {
+        --hdma_request_delay_;
+        if (hdma_request_delay_ == 0 && !cpu_halted_ && hdma_active_ && hdma_hblank_mode_) {
+            // An HBlank block is not requested while the CPU is halted
+            // (Pan Docs, "Bit 7 = 1 — HBlank DMA").
+            hdma_requested_ = true;
         }
-    } else if (hdma_pending_hblank_ && !cpu_halted_) {
-        hdma_pending_hblank_ = false;
-        hdma_start_block();
     }
 }
 
@@ -1010,36 +1005,54 @@ void memory_bus_t::write_hdma5(const u8 value) noexcept {
         // Writing bit 7 = 0 during an HBlank DMA stops it; FF55 then reads
         // the remaining length with bit 7 set.
         hdma_active_ = false;
-        hdma_pending_hblank_ = false;
+        hdma_requested_ = false;
+        hdma_request_delay_ = 0;
         return;
     }
     hdma_length_ = static_cast<u8>(value & 0x7Fu);
     hdma_hblank_mode_ = (value & 0x80u) != 0;
     hdma_active_ = true;
-    if (!hdma_hblank_mode_) {
-        // General purpose DMA: the CPU halts until every block is copied.
-        hdma_start_block();
-    } else if (!lcd_enabled_ || ppu_mode_ == 0) {
-        // An HBlank DMA started while STAT reports mode 0 (HBlank, or the
-        // LCD is off) copies its first block at once (SameBoy).
-        hdma_pending_hblank_ = true;
-    }
+    // A general purpose DMA runs at the next opcode fetch. So does an HBlank
+    // DMA started while STAT reports mode 0 (HBlank, or the LCD is off):
+    // it copies its first block at once (SameBoy).
+    hdma_requested_ = !hdma_hblank_mode_ || !lcd_enabled_ || ppu_mode_ == 0;
 }
 
 void memory_bus_t::ppu_hblank_started() noexcept {
-    if (hdma_active_ && hdma_hblank_mode_ && !hdma_block_active_) {
-        hdma_pending_hblank_ = true;
+    if (hdma_active_ && hdma_hblank_mode_ && hdma_stall_ == 0) {
+        hdma_request_delay_ = hdma_hblank_request_dots;
     }
 }
 
-// A transfer run stalls the CPU for 2 + 32n dots in double speed and 4 + 32n
-// dots at normal speed (SameBoy: one byte per 2 dots plus a 2/4 T-cycle
-// set-up, plus 2 T-cycles at the end at normal speed).
-void memory_bus_t::hdma_start_block() noexcept {
-    hdma_block_active_ = true;
-    hdma_block_dots_ = 0;
-    hdma_block_bytes_ = 0;
-    hdma_startup_ = double_speed_ ? hdma_startup_dots / 2u : hdma_startup_dots;
+// A transfer runs between an opcode fetch and the instruction's execution.
+// It copies one byte every 2 CPU T-cycles at normal speed and every 4 in
+// double speed (16 bytes in 8 M-cycles either way, Pan Docs "Transfer
+// Timings"), after a set-up of 2 (normal) or 4 (double speed) T-cycles and,
+// at normal speed, 2 more T-cycles at the end (SameBoy GB_hdma_run). An
+// HBlank block therefore stalls the CPU for 9 M-cycles (17 in double speed);
+// a general purpose DMA of n blocks for 1 + 8n (1 + 16n).
+void memory_bus_t::cpu_opcode_fetched() noexcept {
+    if (!hdma_requested_ || !hdma_active_ || hdma_stall_ != 0) {
+        return;
+    }
+    hdma_requested_ = false;
+    const unsigned blocks = hdma_hblank_mode_ ? 1u : (static_cast<unsigned>(hdma_length_) + 1u);
+    hdma_bytes_left_ = blocks * 16u;
+    hdma_elapsed_ = 0;
+    hdma_stall_ = double_speed_ ? 4u + (hdma_bytes_left_ * 4u) : 4u + (hdma_bytes_left_ * 2u);
+}
+
+void memory_bus_t::cpu_stall_tick() noexcept {
+    if (hdma_stall_ == 0) {
+        return;
+    }
+    ++hdma_elapsed_;
+    const unsigned setup = double_speed_ ? 4u : 2u;
+    const unsigned per_byte = double_speed_ ? 4u : 2u;
+    if (hdma_bytes_left_ != 0 && hdma_elapsed_ > setup && (hdma_elapsed_ - setup) % per_byte == 0) {
+        hdma_copy_byte();
+    }
+    --hdma_stall_;
 }
 
 memory_bus_t::u8 memory_bus_t::hdma_source_byte(const u16 address) const noexcept {
@@ -1062,23 +1075,19 @@ void memory_bus_t::hdma_copy_byte() noexcept {
     vram_.at((vram_bank_ * vram_bank_size) + (hdma_dest_ & 0x1FFFu)) = value;
     hdma_source_ = static_cast<u16>(hdma_source_ + 1u);
     hdma_dest_ = static_cast<u16>(hdma_dest_ + 1u);
-    ++hdma_block_bytes_;
+    --hdma_bytes_left_;
     const bool dest_overflow = hdma_dest_ == 0;
-    if (hdma_block_bytes_ < 16 && !dest_overflow) {
+    if ((hdma_dest_ & 0x0Fu) != 0 && !dest_overflow) {
         return;
     }
-    hdma_block_active_ = false;
+    // A block of 16 bytes is complete.
     hdma_length_ = static_cast<u8>((hdma_length_ - 1u) & 0x7Fu);
     if (hdma_length_ == 0x7F || dest_overflow) {
-        // All blocks copied (or the destination wrapped past $9FFF).
+        // All blocks copied (or the destination wrapped past $9FFF): the
+        // transfer ends; the remaining stall time still elapses.
         hdma_active_ = false;
         hdma_length_ = 0x7F;
-        return;
-    }
-    if (!hdma_hblank_mode_) {
-        // GDMA blocks follow each other without a new start-up delay.
-        hdma_block_active_ = true;
-        hdma_block_bytes_ = 0;
+        hdma_bytes_left_ = 0;
     }
 }
 

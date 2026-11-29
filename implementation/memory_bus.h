@@ -213,8 +213,14 @@ class memory_bus_t {
     // True while the CPU is paused: a VRAM DMA block is being copied or a
     // speed switch is in progress. The emulator does not clock the CPU then.
     [[nodiscard]] bool cpu_stalled() const noexcept {
-        return hdma_block_active_ || speed_switch_pause_ != 0;
+        return hdma_stall_ != 0 || speed_switch_pause_ != 0;
     }
+    // One CPU T-cycle in which the CPU is stalled by a VRAM DMA transfer
+    // (the emulator calls this instead of clocking the CPU).
+    void cpu_stall_tick() noexcept;
+    // The CPU fetched an opcode. A pending VRAM DMA runs now, between the
+    // fetch and the execution, as on hardware (SameBoy GB_cpu_run).
+    void cpu_opcode_fetched() noexcept;
     // The emulator reports whether the CPU is halted: HBlank DMA blocks do not
     // start while the CPU is in HALT (Pan Docs, "Bit 7 = 1 — HBlank DMA").
     void set_cpu_halted(const bool halted) noexcept {
@@ -267,12 +273,12 @@ class memory_bus_t {
         io.value(hdma_length_);
         io.value(hdma_hblank_mode_);
         io.value(hdma_active_);
-        io.value(hdma_block_active_);
-        io.value(hdma_pending_hblank_);
+        io.value(hdma_requested_);
+        io.value(hdma_request_delay_);
+        io.value(hdma_stall_);
+        io.value(hdma_elapsed_);
+        io.value(hdma_bytes_left_);
         io.value(hdma_gdma_continue_);
-        io.value(hdma_block_dots_);
-        io.value(hdma_block_bytes_);
-        io.value(hdma_startup_);
         io.section("MEM ");
         io.value(test_rom_);
         io.bytes(boot_rom_);
@@ -314,9 +320,9 @@ class memory_bus_t {
             cartridge_->serialize(io);
         }
     }
-    // Dots between the FF55 write / HBlank start and the
-    // first byte of a VRAM DMA block.
-    static constexpr unsigned hdma_startup_dots = 4;
+    // Dots between STAT reporting mode 0 and an HBlank DMA block being
+    // requested from the CPU (SameBoy display state 33).
+    static constexpr unsigned hdma_hblank_request_dots = 2;
 
   private:
     void load_post_boot_cgb_state() noexcept;
@@ -325,7 +331,6 @@ class memory_bus_t {
     void write_cgb_io(u16 address, u8 value) noexcept;
     void write_hdma5(u8 value) noexcept;
     bool cram_blocked_{};
-    void hdma_start_block() noexcept;
     void hdma_copy_byte() noexcept;
     [[nodiscard]] u8 hdma_source_byte(u16 address) const noexcept;
     void write_cram(bool object, u8 value) noexcept;
@@ -356,12 +361,17 @@ class memory_bus_t {
     u8 hdma_length_{0x7F}; // remaining blocks - 1 (bits 0-6)
     bool hdma_hblank_mode_{};
     bool hdma_active_{};   // an HBlank DMA is armed or a GDMA is running
-    bool hdma_block_active_{};
-    bool hdma_pending_hblank_{};
-    bool hdma_gdma_continue_{}; // next GDMA block follows without start-up
-    unsigned hdma_block_dots_{};
-    unsigned hdma_block_bytes_{};
-    unsigned hdma_startup_{};
+    // A transfer is requested (GDMA started, or HBlank reached) and runs at
+    // the CPU's next opcode fetch. An HBlank request becomes visible
+    // hdma_hblank_request_dots after mode 0 starts.
+    bool hdma_requested_{};
+    unsigned hdma_request_delay_{};
+    // The running transfer, in CPU T-cycles: the CPU is stalled while
+    // hdma_stall_ != 0; hdma_elapsed_ schedules the byte copies.
+    unsigned hdma_stall_{};
+    unsigned hdma_elapsed_{};
+    unsigned hdma_bytes_left_{};
+    bool hdma_gdma_continue_{}; // unused, kept for the state layout
     std::unique_ptr<cartridge_t> cartridge_;
     apu_t apu_;
     std::array<u8, 0x8000> test_rom_{};

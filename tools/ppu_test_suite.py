@@ -118,6 +118,9 @@ KNOWN_UNSUPPORTED = {
         "needs exact post-boot I/O state; boot ROM is not emulated (pre-existing, not PPU)",
     "mooneye:acceptance/serial/boot_sclk_align-dmgABCmgb.gb":
         "needs the serial clock phase left by the boot ROM; boot ROM is not emulated (pre-existing, not PPU)",
+    "cgb-mealybug-extra:hdma_timing-C.gb":
+        "double-speed STAT timing around HBlank not emulated exactly: 3 of 48 results differ "
+        "(STAT reads 24, 27, 35; HDMA start/stop and durations match) - docs/master-audit.md AUD-HW-015",
 }
 
 
@@ -285,6 +288,33 @@ MEALYBUG_SOURCE_ONLY = ("dma/hdma_timing-C", "dma/hdma_during_halt-C", "mbc/mbc3
 MEALYBUG_BUILT = EXTERNAL / "mealybug-built"
 
 
+# Mealybug ROMs checked result by result (they store their results at
+# Results = $C000 and the hardware values as CorrectResults in the source).
+# On these, only the listed result indexes may differ from the hardware; any
+# other difference is a FAIL. The test is KNOWN while the listed ones differ.
+MEALYBUG_PARTIAL = {
+    ("cgb", "hdma_timing-C"): {"address": 0xC000, "count": 48, "known_mismatch": (24, 27, 35)},
+}
+
+
+def mealybug_correct_results(source: pathlib.Path) -> list[int]:
+    """The bytes of the CorrectResults table in a Mealybug Tearoom source."""
+    values: list[int] = []
+    inside = False
+    for line in source.read_text().splitlines():
+        code = line.split(";", 1)[0].strip()
+        if code.startswith("CorrectResults::"):
+            inside = True
+            continue
+        if not inside:
+            continue
+        if code.upper().startswith("DB"):
+            values += [int(v.strip().lstrip("$"), 16) for v in code[2:].split(",") if v.strip()]
+        elif code:
+            break
+    return values
+
+
 def mealybug_extra_tests(model: str, group: str) -> list[dict]:
     tests = []
     for rel in MEALYBUG_SOURCE_ONLY:
@@ -294,6 +324,8 @@ def mealybug_extra_tests(model: str, group: str) -> list[dict]:
                 "source": EXTERNAL / "mealybug-tearoom-tests" / "src" / f"{rel}.asm"}
         if model != "dmg":
             test["model"] = model
+        if (partial := MEALYBUG_PARTIAL.get((model, name))) is not None:
+            test["partial_results"] = partial
         tests.append(test)
     return tests
 
@@ -476,6 +508,9 @@ def run_test(test: dict, runner: pathlib.Path, out_root: pathlib.Path) -> dict:
     command = [str(runner), str(test["rom"]), "--json", str(out / "run.json"),
                "--max-cycles", str(test.get("max_cycles", 120_000_000)),
                "--model", test.get("model", "dmg")]
+    if test.get("partial_results"):
+        partial = test["partial_results"]
+        command += ["--dump-memory", f"{partial['address']:04X}:{partial['count']}"]
     if test["kind"] == "serial":
         command += ["--serial-pass", "Passed", "--serial-fail", "Failed", "--blargg-memory"]
         if test.get("reference_text"):
@@ -528,6 +563,21 @@ def run_test(test: dict, runner: pathlib.Path, out_root: pathlib.Path) -> dict:
     if test["kind"] == "mooneye":
         result["status"] = {"pass": "pass", "fail": "fail"}.get(run["mooneye_signature"],
                                                                 "timeout" if run["stop_reason"] == "timeout" else "fail")
+        if test.get("partial_results") and run["stop_reason"] == "ldbb":
+            partial = test["partial_results"]
+            correct = mealybug_correct_results(pathlib.Path(test["source"]))
+            got = bytes.fromhex(run.get("memory", ""))
+            wrong = [i for i in range(partial["count"]) if i >= len(got) or got[i] != correct[i]]
+            unexpected = [i for i in wrong if i not in partial["known_mismatch"]]
+            result["mismatching_results"] = wrong
+            if unexpected:
+                # A result that used to match the hardware no longer does.
+                result.pop("known_unsupported", None)
+                result.update({"status": "fail",
+                               "detail": f"results {unexpected} differ from hardware (known: "
+                                         f"{list(partial['known_mismatch'])})"})
+            elif not wrong:
+                result["status"] = "pass"
         return result
 
     # Image test.
