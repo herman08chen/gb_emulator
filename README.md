@@ -108,7 +108,8 @@ Runtime dependency:
 - **APU:** the Blargg sound ROMs pass (`dmg_sound` 12/12 on the DMG, `cgb_sound` 12/12 on the CGB).
 - **PPU:** see "Unverified behaviour" in `docs/ppu.md`. Boot-ROM-dependent Mooneye tests (`boot_*`, `boot_sclk_align`) and non-DMG-model tests are expected to fail.
 - **OAM corruption:** all `oam_bug` ROMs pass on the DMG. The single `7-timing_effect` cannot reach its own verdict on any accurate emulator (its text output overflows into its code), so it is checked against SameBoy's output (`tests/reference/`; see `docs/master-audit.md`, AUD-HW-012).
-- **Tests:** three Mealybug Tearoom ROMs (HDMA, MBC3 RTC) are built from source by `tools/fetch_test_assets.sh` with RGBDS; until then `run_tests.py` reports them as MISSING and exits non-zero.
+- **CGB double speed:** three STAT reads in Mealybug `hdma_timing-C` differ from hardware by about one dot (AUD-HW-015 in `docs/master-audit.md`); the other 45 results of that test match.
+- **Tests:** three Mealybug Tearoom ROMs (HDMA, MBC3 RTC) are built from source by `tools/fetch_test_assets.sh` with a pinned RGBDS (Linux x86_64); elsewhere they report MISSING.
 
 ## License
 
