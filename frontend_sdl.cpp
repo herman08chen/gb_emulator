@@ -149,7 +149,7 @@ enum class dialog_kind { rom, boot_rom };
 
 struct dialog_result {
     dialog_kind kind;
-    std::optional<std::filesystem::path> path; // empty: cancelled or failed
+    std::optional<std::filesystem::path> path; // empty: canceled or failed
     std::string error;
 };
 
