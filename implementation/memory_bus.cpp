@@ -1,10 +1,14 @@
 #include "memory_bus.h"
 
+#include "cgb_compat_palettes.h"
+
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
 namespace gb {
 namespace {
+constexpr memory_bus_t::u8 timer_irq_lead = 2;
 [[nodiscard]] constexpr unsigned tac_divider_bit(const memory_bus_t::u8 tac) noexcept {
     switch (tac & 3u) {
     case 0:
@@ -52,7 +56,42 @@ void memory_bus_t::reset(const bool boot_rom) noexcept {
     lcd_enabled_ = false;
     oam_write_blocked_ = false;
     vram_write_blocked_ = false;
+    stat_write_glitch_ = false;
+    ppu_write_count_ = 0;
+    key1_ = 0;
+    double_speed_ = false;
+    speed_switch_pause_ = 0;
+    cpu_halted_ = false;
+    vram_bank_ = 0;
+    wram_bank_ = 1;
+    svbk_ = 0;
+    cgb_fea0_.fill(0);
+    hdma_gdma_continue_ = false;
+    opri_ = 0;
+    bcps_ = 0;
+    ocps_ = 0;
+    bg_cram_.fill(0);
+    obj_cram_.fill(0);
+    undocumented_.fill(0);
+    rp_ = 0;
+    hdma_source_ = 0;
+    hdma_dest_ = 0;
+    hdma_length_ = 0x7F;
+    hdma_hblank_mode_ = false;
+    hdma_active_ = false;
+    hdma_block_active_ = false;
+    hdma_pending_hblank_ = false;
+    hdma_block_dots_ = 0;
+    hdma_block_bytes_ = 0;
+    hdma_startup_ = 0;
+    // KEY0 starts at 0 (CGB mode); the CGB boot ROM writes the cartridge's
+    // CGB flag or $04 (DMG compatibility mode) before it unmaps itself.
+    key0_ = 0;
     boot_enabled = boot_rom && !boot_rom_.empty();
+    if (!boot_enabled && cgb_hardware()) {
+        const unsigned flag = cartridge_ ? cartridge_->read(0x0143) : 0u;
+        key0_ = static_cast<u8>((flag & 0x80u) != 0 ? flag : key0_dmg_compat);
+    }
     if (!boot_enabled) {
         // DMG register values after the boot ROM has handed control to the
         // cartridge at 0x0100.
@@ -61,6 +100,93 @@ void memory_bus_t::reset(const bool boot_rom) noexcept {
         io_.at(0x48) = 0xFF;
         io_.at(0x49) = 0xFF;
         io_.at(0x0F) = 0x01;
+        load_post_boot_vram();
+        if (cgb_hardware()) {
+            load_post_boot_cgb_state();
+        }
+    }
+}
+
+// VRAM contents left behind by the DMG boot ROM, which this emulator skips
+// when no boot ROM image is supplied. The boot ROM decompresses the 48-byte
+// logo of the cartridge header (0x0104-0x0133) into tiles 1-24 at 0x8010:
+// every nibble becomes one byte with each bit doubled, written to two
+// consecutive tile rows (bitplane 0 only). It copies the (R) glyph into tile
+// 25 at 0x8190 and writes the tile map rows at 0x9904 (tiles 1-12, then tile
+// 25 at 0x9910) and 0x9924 (tiles 13-24). Games and test ROMs (e.g. the
+// Mealybug Tearoom tests, which use tile 25 as an object) can observe it.
+void memory_bus_t::load_post_boot_vram() noexcept {
+    if (!cartridge_) {
+        return;
+    }
+    std::size_t out = 0x0010;
+    const auto expand = [](unsigned nibble) noexcept {
+        unsigned result = 0;
+        for (unsigned bit = 0; bit < 4; ++bit) {
+            if ((nibble & (1u << bit)) != 0) {
+                result |= 3u << (bit * 2u);
+            }
+        }
+        return static_cast<u8>(result);
+    };
+    for (u16 address = 0x0104; address < 0x0134; ++address) {
+        const unsigned value = cartridge_->read(address);
+        for (const unsigned nibble : {value >> 4u, value & 0x0Fu}) {
+            const u8 row = expand(nibble);
+            vram_.at(out) = row;
+            vram_.at(out + 2) = row;
+            out += 4;
+        }
+    }
+    constexpr std::array<u8, 8> registered_glyph{0x3C, 0x42, 0xB9, 0xA5, 0xB9, 0xA5, 0x42, 0x3C};
+    for (std::size_t i = 0; i < registered_glyph.size(); ++i) {
+        vram_.at(0x0190 + (i * 2)) = registered_glyph.at(i);
+    }
+    for (u8 tile = 1; tile <= 12; ++tile) {
+        vram_.at(0x1903u + tile) = tile;
+        vram_.at(0x1923u + tile) = static_cast<u8>(tile + 12);
+    }
+    vram_.at(0x1910) = 0x19;
+}
+
+// State the CGB boot ROM leaves behind when it is skipped. CGB mode: all BG
+// colours white. DMG compatibility mode: OPRI = 1 (X-coordinate object
+// priority) and the compatibility palettes chosen from the cartridge header
+// (cgb_compat_palettes.h).
+void memory_bus_t::load_post_boot_cgb_state() noexcept {
+    io_.at(0x02) = 0x7F; // SC
+    io_.at(0x46) = 0x00; // DMA
+    io_.at(0x48) = 0x00; // OBP0/OBP1: uninitialised by the boot ROM, 0 at reset
+    io_.at(0x49) = 0x00;
+    const auto palettes = cgb_compat::select_palettes(cartridge_ ? cgb_compat::header_info(*cartridge_)
+                                                                 : cgb_compat::header{});
+    // The CGB boot ROM keeps the logo tiles but clears the tile map (bank 0
+    // $98A0-$99CF) and bank 1 with GDMA from zeroed WRAM; only games flagged
+    // in its compatibility table get the DMG logo tile map back.
+    if (cgb_mode() || !palettes.needs_logo_tilemap) {
+        std::fill(vram_.begin() + 0x18A0, vram_.begin() + 0x19D0, u8{0});
+    }
+    if (cgb_mode()) {
+        for (std::size_t i = 0; i < bg_cram_.size(); i += 2) {
+            bg_cram_.at(i) = 0xFF;
+            bg_cram_.at(i + 1) = 0x7F;
+        }
+        opri_ = 0;
+        bcps_ = 0x80; // auto-increment, index wrapped back to 0 (reads $C0)
+        ocps_ = 0x00; // never written (reads $40)
+        return;
+    }
+    opri_ = 1;
+    bcps_ = 0x88; // reads $C8 after the compatibility palette upload
+    ocps_ = 0x90; // reads $D0
+    for (unsigned color = 0; color < 4; ++color) {
+        const auto put = [](std::array<u8, cram_size>& ram, unsigned palette, unsigned c, u16 value) {
+            ram.at((palette * 8u) + (c * 2u)) = static_cast<u8>(value & 0xFFu);
+            ram.at((palette * 8u) + (c * 2u) + 1u) = static_cast<u8>(value >> 8u);
+        };
+        put(bg_cram_, 0, color, palettes.bg.at(color));
+        put(obj_cram_, 0, color, palettes.obj0.at(color));
+        put(obj_cram_, 1, color, palettes.obj1.at(color));
     }
 }
 
@@ -92,6 +218,11 @@ memory_bus_t::u8 memory_bus_t::read_io(const u16 address) const noexcept {
         return static_cast<u8>(0xC0u | (select & 0x30u) | (static_cast<unsigned>(result) & 0x0Fu));
     }
     if (address == 0xFF02) {
+        // CGB: bit 1 is the clock speed select (reads 1 in compatibility
+        // mode, where it is forced on).
+        if (cgb_hardware()) {
+            return static_cast<u8>(static_cast<unsigned>(io_.at(2)) | 0x7Cu | (cgb_mode() ? 0u : 0x02u));
+        }
         return static_cast<u8>(static_cast<unsigned>(io_.at(2)) | 0x7Eu);
     }
     if (address == 0xFF04) {
@@ -107,7 +238,12 @@ memory_bus_t::u8 memory_bus_t::read_io(const u16 address) const noexcept {
         return static_cast<u8>(static_cast<unsigned>(io_.at(0x41)) | 0x80u);
     }
     if (address == 0xFF50) {
-        return static_cast<u8>(static_cast<unsigned>(io_.at(0x50)) | (boot_enabled ? 0u : 1u));
+        // Only bit 0 (boot ROM unmapped) is readable (SameBoy: $FE | bit 0;
+        // Mooneye unused_hwio expects $FF after boot).
+        return static_cast<u8>(0xFEu | (boot_enabled ? 0u : 1u));
+    }
+    if (cgb_hardware() && address >= 0xFF4C && address <= 0xFF7F) {
+        return read_cgb_io(address);
     }
     if (address == 0xFF03 || (address >= 0xFF08 && address <= 0xFF0E) || address == 0xFF15 ||
         address == 0xFF1F || (address >= 0xFF27 && address <= 0xFF2F) ||
@@ -139,13 +275,21 @@ void memory_bus_t::write_io(const u16 address, const u8 value) noexcept {
         }
         return;
     }
-    if (address == 0xFF40) {
-        io_.at(0x40) = value;
+    if (address == 0xFF40 || address == 0xFF42 || address == 0xFF43 ||
+        (address >= 0xFF47 && address <= 0xFF4B)) {
+        io_.at(address - 0xFF00u) = value;
+        // Without a PPU draining the queue the oldest entry is dropped.
+        if (ppu_write_count_ == ppu_writes_.size()) {
+            std::shift_left(ppu_writes_.begin(), ppu_writes_.end(), 1);
+            --ppu_write_count_;
+        }
+        ppu_writes_.at(ppu_write_count_++) = {static_cast<u8>(address - 0xFF00u), value};
         return;
     }
     if (address == 0xFF41) {
         io_.at(0x41) = static_cast<u8>((static_cast<unsigned>(io_.at(0x41)) & 0x87u) |
                                        (static_cast<unsigned>(value) & 0x78u));
+        stat_write_glitch_ = true;
         return;
     }
     if (address == 0xFF44) {
@@ -209,6 +353,10 @@ void memory_bus_t::write_io(const u16 address, const u8 value) noexcept {
         dma_pending_ = true;
         return;
     }
+    if (cgb_hardware() && address >= 0xFF4C && address <= 0xFF7F && address != 0xFF50) {
+        write_cgb_io(address, value);
+        return;
+    }
     if (address == 0xFF03 || (address >= 0xFF08 && address <= 0xFF0E) || address == 0xFF15 ||
         address == 0xFF1F || (address >= 0xFF27 && address <= 0xFF2F) ||
         ((address >= 0xFF4C && address <= 0xFF7F) && address != 0xFF50)) {
@@ -240,7 +388,8 @@ memory_bus_t::u8 memory_bus_t::read_memory(const u16 address) const noexcept {
     if (lcd_enabled_ && ppu_mode_ == 3 && address >= 0x8000 && address < 0xA000) {
         return 0xFF;
     }
-    if (lcd_enabled_ && ppu_mode_ >= 2 && ppu_mode_ <= 3 && address >= 0xFE00 && address < 0xFEA0) {
+    if (lcd_enabled_ && ppu_mode_ >= 2 && ppu_mode_ <= 3 && address >= 0xFE00 &&
+        address < (cgb_hardware() ? 0xFF00 : 0xFEA0)) {
         return 0xFF;
     }
     if (boot_enabled && address < boot_rom_.size() &&
@@ -254,19 +403,16 @@ memory_bus_t::u8 memory_bus_t::read_memory(const u16 address) const noexcept {
         return address < 0x8000 ? test_rom_.at(address) : 0xFF;
     }
     if (address < 0xA000) {
-        return vram_.at(address - 0x8000);
-    }
-    if (address < 0xE000) {
-        return wram_.at(address - 0xC000);
+        return vram_.at((vram_bank_ * vram_bank_size) + (address - 0x8000u));
     }
     if (address < 0xFE00) {
-        return wram_.at(address - 0xE000);
+        return wram_.at(wram_offset(address));
     }
     if (address < 0xFEA0) {
         return oam_.at(address - 0xFE00);
     }
     if (address < 0xFF00) {
-        return 0xFF;
+        return cgb_hardware() ? cgb_fea0_.at(fea0_index(address)) : u8{0xFF};
     }
     if (address < 0xFF80) {
         return read_io(address);
@@ -275,6 +421,13 @@ memory_bus_t::u8 memory_bus_t::read_memory(const u16 address) const noexcept {
         return hram_.at(address - 0xFF80);
     }
     return interrupt_enable_;
+}
+
+// CGB-D: FEA0-FEFF is RAM; addresses from $FEC0 alias $FEF0-$FEFF (SameBoy;
+// other CGB revisions differ, see docs/cgb.md).
+std::size_t memory_bus_t::fea0_index(const u16 address) noexcept {
+    const unsigned offset = static_cast<unsigned>(address) & 0xFFu;
+    return (offset >= 0xC0u ? (0xF0u | (offset & 0x0Fu)) : offset) - 0xA0u;
 }
 
 void memory_bus_t::write(const u16 address, const u8 value) noexcept {
@@ -299,7 +452,8 @@ void memory_bus_t::write_memory(const u16 address, const u8 value) noexcept {
     if (lcd_enabled_ && vram_write_blocked_ && address >= 0x8000 && address < 0xA000) {
         return;
     }
-    if (lcd_enabled_ && oam_write_blocked_ && address >= 0xFE00 && address < 0xFEA0) {
+    if (lcd_enabled_ && oam_write_blocked_ && address >= 0xFE00 &&
+        address < (cgb_hardware() ? 0xFF00 : 0xFEA0)) {
         return;
     }
     if (address < 0x8000 || (address >= 0xA000 && address < 0xC000)) {
@@ -311,15 +465,11 @@ void memory_bus_t::write_memory(const u16 address, const u8 value) noexcept {
         return;
     }
     if (address < 0xA000) {
-        vram_.at(address - 0x8000) = value;
-        return;
-    }
-    if (address < 0xE000) {
-        wram_.at(address - 0xC000) = value;
+        vram_.at((vram_bank_ * vram_bank_size) + (address - 0x8000u)) = value;
         return;
     }
     if (address < 0xFE00) {
-        wram_.at(address - 0xE000) = value;
+        wram_.at(wram_offset(address)) = value;
         return;
     }
     if (address < 0xFEA0) {
@@ -327,6 +477,9 @@ void memory_bus_t::write_memory(const u16 address, const u8 value) noexcept {
         return;
     }
     if (address < 0xFF00) {
+        if (cgb_hardware()) {
+            cgb_fea0_.at(fea0_index(address)) = value;
+        }
         return;
     }
     if (address < 0xFF80) {
@@ -349,7 +502,8 @@ void memory_bus_t::write_memory(const u16 address, const u8 value) noexcept {
 // the row is copied from the preceding row. OAM uses a 16-bit data bus, so
 // every operation works on 16-bit words.
 bool memory_bus_t::oam_scan_hits(const u16 address) const noexcept {
-    return lcd_enabled_ && oam_scan_row_ != 0xFF && address >= 0xFE00 && address < 0xFF00;
+    // The CGB has no OAM corruption bug (Pan Docs; SameBoy).
+    return !cgb_hardware() && lcd_enabled_ && oam_scan_row_ != 0xFF && address >= 0xFE00 && address < 0xFF00;
 }
 
 memory_bus_t::u16 memory_bus_t::oam_word(const std::size_t row, const unsigned index) const noexcept {
@@ -486,13 +640,10 @@ memory_bus_t::u8 memory_bus_t::read_unrestricted(const u16 address) const noexce
         return address < 0x8000 ? test_rom_.at(address) : 0xFF;
     }
     if (address < 0xA000) {
-        return vram_.at(address - 0x8000);
-    }
-    if (address < 0xE000) {
-        return wram_.at(address - 0xC000);
+        return vram_.at((vram_bank_ * vram_bank_size) + (address - 0x8000u));
     }
     if (address < 0xFE00) {
-        return wram_.at(address - 0xE000);
+        return wram_.at(wram_offset(address));
     }
     if (address < 0xFEA0) {
         return oam_.at(address - 0xFE00);
@@ -533,11 +684,9 @@ void memory_bus_t::write_unrestricted(const u16 address, const u8 value) noexcep
         return;
     }
     if (address < 0xA000) {
-        vram_.at(address - 0x8000) = value;
-    } else if (address < 0xE000) {
-        wram_.at(address - 0xC000) = value;
+        vram_.at((vram_bank_ * vram_bank_size) + (address - 0x8000u)) = value;
     } else if (address < 0xFE00) {
-        wram_.at(address - 0xE000) = value;
+        wram_.at(wram_offset(address)) = value;
     } else if (address < 0xFEA0) {
         oam_.at(address - 0xFE00) = value;
     } else if (address >= 0xFF80 && address < 0xFFFF) {
@@ -574,14 +723,47 @@ void memory_bus_t::set_ppu_write_blocking(const bool oam_blocked,
     vram_write_blocked_ = vram_blocked;
 }
 
+void memory_bus_t::set_cram_blocking(const bool blocked) noexcept {
+    cram_blocked_ = blocked;
+}
+
 void memory_bus_t::tick(const unsigned cycles) {
     for (unsigned cycle = 0; cycle < cycles; ++cycle) {
-        if (cartridge_) {
-            cartridge_->tick();
+        tick_dot_domain();
+        tick_cpu_domain();
+    }
+}
+
+void memory_bus_t::tick_dot_domain() noexcept {
+    if (cartridge_) {
+        cartridge_->tick();
+    }
+    apu_.tick();
+    if (hdma_block_active_) {
+        // A VRAM DMA block copies one byte every two dots in both speed
+        // modes: 16 bytes in 8 M-cycles at normal speed, 16 "fast" M-cycles
+        // in double speed (Pan Docs, "Transfer Timings").
+        if (hdma_startup_ != 0) {
+            --hdma_startup_;
+        } else if ((++hdma_block_dots_ & 1u) == 0) {
+            hdma_copy_byte();
         }
-        apu_.tick();
+    } else if (hdma_pending_hblank_ && !cpu_halted_) {
+        hdma_pending_hblank_ = false;
+        hdma_start_block();
+    }
+}
+
+void memory_bus_t::tick_cpu_domain() noexcept {
+    if (speed_switch_pause_ != 0) {
+        // DIV does not count while the CPU is paused after a speed switch.
+        --speed_switch_pause_;
+    } else {
         timer_tick();
-        if (serial_active_ && ++serial_cycles_ == 512) {
+    }
+    {
+        const unsigned serial_period = (cgb_mode() && (static_cast<unsigned>(io_.at(2)) & 0x02u) != 0) ? 16u : 512u;
+        if (serial_active_ && ++serial_cycles_ >= serial_period) {
             serial_cycles_ = 0;
             if (++serial_bits_ == 8) {
                 serial_active_ = false;
@@ -596,26 +778,305 @@ void memory_bus_t::tick(const unsigned cycles) {
                 request_interrupt(0x08);
             }
         }
-        bool dma_just_started = false;
-        if (dma_pending_) {
-            --dma_startup_delay_;
-            if (dma_startup_delay_ == 0) {
-                dma_source_ = dma_pending_source_;
-                dma_index_ = 0;
-                dma_phase_ = 0;
-                dma_pending_ = false;
-                dma_just_started = true;
-            }
-        }
-        if ((dma_active() && !dma_just_started) && (++dma_phase_ == 4)) {
+    }
+    bool dma_just_started = false;
+    if (dma_pending_) {
+        --dma_startup_delay_;
+        if (dma_startup_delay_ == 0) {
+            dma_source_ = dma_pending_source_;
+            dma_index_ = 0;
             dma_phase_ = 0;
-            u16 src = static_cast<u16>(dma_source_ + dma_index_);
+            dma_pending_ = false;
+            dma_just_started = true;
+        }
+    }
+    if ((dma_active() && !dma_just_started) && (++dma_phase_ == 4)) {
+        dma_phase_ = 0;
+        u16 src = static_cast<u16>(dma_source_ + dma_index_);
+        if (src >= 0xE000 && cgb_hardware()) {
+            // CGB: an OAM DMA source from $E000 up reads $FF (SameBoy).
+            oam_.at(dma_index_) = 0xFF;
+        } else {
             if (src >= 0xE000) {
                 src = static_cast<u16>(src - 0x2000);
             }
             oam_.at(dma_index_) = read_unrestricted(src);
-            ++dma_index_;
         }
+        ++dma_index_;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CGB registers
+// ---------------------------------------------------------------------------
+
+// The CGB-only registers are reachable in CGB mode. In DMG compatibility mode
+// they read $FF and ignore writes once the boot ROM is unmapped; while the
+// boot ROM runs (it selects compatibility mode before it writes the
+// compatibility palettes and OPRI) they still work.
+bool memory_bus_t::cgb_registers_enabled() const noexcept {
+    return cgb_mode() || (cgb_hardware() && boot_enabled);
+}
+
+memory_bus_t::u8 memory_bus_t::read_cgb_io(const u16 address) const noexcept {
+    const bool enabled = cgb_registers_enabled();
+    switch (address) {
+    case 0xFF4D:
+        return enabled ? static_cast<u8>(0x7Eu | (double_speed_ ? 0x80u : 0u) | (key1_ & 1u)) : 0xFF;
+    case 0xFF4F:
+        // Readable in DMG compatibility mode too (bank 0: $FE).
+        return static_cast<u8>(0xFEu | vram_bank_);
+    case 0xFF55:
+        if (!enabled) {
+            return 0xFF;
+        }
+        return static_cast<u8>((hdma_active_ ? 0u : 0x80u) | (hdma_length_ & 0x7Fu));
+    case 0xFF56:
+        // No infrared signal is ever received: bit 1 reads 1.
+        return enabled ? static_cast<u8>(0x3Eu | (rp_ & 0xC1u)) : 0xFF;
+    // The palette index registers stay accessible in compatibility mode
+    // (SameBoy; unverified there), the data registers do not.
+    case 0xFF68:
+        return static_cast<u8>(bcps_ | 0x40u);
+    case 0xFF6A:
+        return static_cast<u8>(ocps_ | 0x40u);
+    case 0xFF69:
+    case 0xFF6B: {
+        if (!enabled || cram_blocked()) {
+            return 0xFF;
+        }
+        const bool object = address == 0xFF6B;
+        const unsigned index = (object ? ocps_ : bcps_) & 0x3Fu;
+        return object ? obj_cram_.at(index) : bg_cram_.at(index);
+    }
+    case 0xFF6C:
+        return static_cast<u8>(0xFEu | (opri_ & 1u));
+    case 0xFF70:
+        return enabled ? static_cast<u8>(0xF8u | svbk_) : 0xFF;
+    case 0xFF72:
+    case 0xFF73:
+        return undocumented_.at(address - 0xFF72u);
+    case 0xFF74:
+        return enabled ? undocumented_.at(2) : 0xFF;
+    case 0xFF75:
+        return static_cast<u8>(0x8Fu | (undocumented_.at(3) & 0x70u));
+    case 0xFF76:
+        return apu_.pcm(false);
+    case 0xFF77:
+        return apu_.pcm(true);
+    default:
+        // KEY0 and HDMA1-HDMA4 are write-only; the rest is unmapped.
+        return 0xFF;
+    }
+}
+
+void memory_bus_t::write_cgb_io(const u16 address, const u8 value) noexcept {
+    const bool enabled = cgb_registers_enabled();
+    switch (address) {
+    case 0xFF4C:
+        // KEY0 is written by the boot ROM and locked once it is unmapped.
+        if (boot_enabled) {
+            key0_ = value;
+        }
+        return;
+    case 0xFF4D:
+        if (enabled) {
+            key1_ = static_cast<u8>(value & 1u);
+        }
+        return;
+    case 0xFF4F:
+        if (enabled) {
+            vram_bank_ = static_cast<u8>(value & 1u);
+        }
+        return;
+    case 0xFF51:
+        if (enabled) {
+            hdma_source_ = static_cast<u16>((hdma_source_ & 0x00FFu) | (static_cast<unsigned>(value) << 8u));
+            // Sources from $E000 up read open bus (SameBoy forces $F000+).
+            if (hdma_source_ >= 0xE000u) {
+                hdma_source_ = static_cast<u16>(hdma_source_ | 0xF000u);
+            }
+        }
+        return;
+    case 0xFF52:
+        if (enabled) {
+            hdma_source_ = static_cast<u16>((hdma_source_ & 0xFF00u) | (value & 0xF0u));
+        }
+        return;
+    case 0xFF53:
+        if (enabled) {
+            // Bits 13-15 are kept: the VRAM offset is bits 0-12 and the
+            // transfer only ends early when the 16-bit counter wraps to 0
+            // (SameBoy; Pan Docs only states that an overflow stops it).
+            hdma_dest_ = static_cast<u16>((hdma_dest_ & 0x00FFu) | (static_cast<unsigned>(value) << 8u));
+        }
+        return;
+    case 0xFF54:
+        if (enabled) {
+            hdma_dest_ = static_cast<u16>((hdma_dest_ & 0xFF00u) | (value & 0xF0u));
+        }
+        return;
+    case 0xFF55:
+        if (enabled) {
+            write_hdma5(value);
+        }
+        return;
+    case 0xFF56:
+        rp_ = static_cast<u8>(value & 0xC1u);
+        return;
+    case 0xFF68:
+        bcps_ = static_cast<u8>(value & 0xBFu);
+        return;
+    case 0xFF6A:
+        ocps_ = static_cast<u8>(value & 0xBFu);
+        return;
+    case 0xFF69:
+    case 0xFF6B:
+        if (enabled) {
+            write_cram(address == 0xFF6B, value);
+        }
+        return;
+    case 0xFF6C:
+        // OPRI is set by the boot ROM; later writes have no effect (Pan Docs:
+        // "does not have an effect ... after the boot ROM has been unmapped").
+        if (boot_enabled) {
+            opri_ = static_cast<u8>(value & 1u);
+        }
+        return;
+    case 0xFF70:
+        if (enabled) {
+            svbk_ = static_cast<u8>(value & 7u);
+            wram_bank_ = svbk_ == 0 ? 1u : svbk_;
+        }
+        return;
+    case 0xFF72:
+    case 0xFF73:
+        undocumented_.at(address - 0xFF72u) = value;
+        return;
+    case 0xFF74:
+        if (enabled) {
+            undocumented_.at(2) = value;
+        }
+        return;
+    case 0xFF75:
+        undocumented_.at(3) = static_cast<u8>(value & 0x70u);
+        return;
+    default:
+        return;
+    }
+}
+
+// Palette RAM is inaccessible while the PPU reads it, i.e. in mode 3.
+bool memory_bus_t::cram_blocked() const noexcept {
+    return lcd_enabled_ && cram_blocked_;
+}
+
+void memory_bus_t::write_cram(const bool object, const u8 value) noexcept {
+    u8& index = object ? ocps_ : bcps_;
+    if (!cram_blocked()) {
+        (object ? obj_cram_ : bg_cram_).at(index & 0x3Fu) = value;
+    }
+    // The index auto-increments after every write, even when the write
+    // itself was blocked; reads never increment it.
+    if ((static_cast<unsigned>(index) & 0x80u) != 0) {
+        index = static_cast<u8>((index & 0x80u) | ((index + 1u) & 0x3Fu));
+    }
+}
+
+std::size_t memory_bus_t::wram_offset(const u16 address) const noexcept {
+    const unsigned offset = (static_cast<unsigned>(address) - 0xC000u) & 0x1FFFu; // echo RAM mirrors C000
+    if (offset < 0x1000u) {
+        return offset;
+    }
+    return (static_cast<std::size_t>(cgb_mode() ? wram_bank_ : 1u) * 0x1000u) + (offset - 0x1000u);
+}
+
+void memory_bus_t::perform_speed_switch() noexcept {
+    double_speed_ = !double_speed_;
+    key1_ = 0;
+    // STOP resets DIV.
+    divider_ = 0;
+    io_.at(4) = 0;
+    speed_switch_pause_ = speed_switch_pause * 4u;
+}
+
+// ---------------------------------------------------------------------------
+// VRAM DMA (GDMA / HDMA)
+// ---------------------------------------------------------------------------
+void memory_bus_t::write_hdma5(const u8 value) noexcept {
+    if (hdma_active_ && hdma_hblank_mode_ && (value & 0x80u) == 0) {
+        // Writing bit 7 = 0 during an HBlank DMA stops it; FF55 then reads
+        // the remaining length with bit 7 set.
+        hdma_active_ = false;
+        hdma_pending_hblank_ = false;
+        return;
+    }
+    hdma_length_ = static_cast<u8>(value & 0x7Fu);
+    hdma_hblank_mode_ = (value & 0x80u) != 0;
+    hdma_active_ = true;
+    if (!hdma_hblank_mode_) {
+        // General purpose DMA: the CPU halts until every block is copied.
+        hdma_start_block();
+    } else if (!lcd_enabled_ || ppu_mode_ == 0) {
+        // An HBlank DMA started while STAT reports mode 0 (HBlank, or the
+        // LCD is off) copies its first block at once (SameBoy).
+        hdma_pending_hblank_ = true;
+    }
+}
+
+void memory_bus_t::ppu_hblank_started() noexcept {
+    if (hdma_active_ && hdma_hblank_mode_ && !hdma_block_active_) {
+        hdma_pending_hblank_ = true;
+    }
+}
+
+// A transfer run stalls the CPU for 2 + 32n dots in double speed and 4 + 32n
+// dots at normal speed (SameBoy: one byte per 2 dots plus a 2/4 T-cycle
+// set-up, plus 2 T-cycles at the end at normal speed).
+void memory_bus_t::hdma_start_block() noexcept {
+    hdma_block_active_ = true;
+    hdma_block_dots_ = 0;
+    hdma_block_bytes_ = 0;
+    hdma_startup_ = double_speed_ ? hdma_startup_dots / 2u : hdma_startup_dots;
+}
+
+memory_bus_t::u8 memory_bus_t::hdma_source_byte(const u16 address) const noexcept {
+    // The DMA reads ROM, cartridge RAM and WRAM. A VRAM source yields
+    // garbage on hardware (Pan Docs); this emulator reads $FF.
+    if (address >= 0x8000 && address < 0xA000) {
+        return 0xFF;
+    }
+    if (address >= 0xE000) {
+        return 0xFF;
+    }
+    return read_unrestricted(address);
+}
+
+void memory_bus_t::hdma_copy_byte() noexcept {
+    const u8 value = hdma_source_byte(hdma_source_);
+    // The DMA ignores the CPU's VRAM blocking ("blindly attempts to copy
+    // the data", Pan Docs). The mode 3 bus-conflict corruptions SameBoy
+    // models (revision specific) are not emulated.
+    vram_.at((vram_bank_ * vram_bank_size) + (hdma_dest_ & 0x1FFFu)) = value;
+    hdma_source_ = static_cast<u16>(hdma_source_ + 1u);
+    hdma_dest_ = static_cast<u16>(hdma_dest_ + 1u);
+    ++hdma_block_bytes_;
+    const bool dest_overflow = hdma_dest_ == 0;
+    if (hdma_block_bytes_ < 16 && !dest_overflow) {
+        return;
+    }
+    hdma_block_active_ = false;
+    hdma_length_ = static_cast<u8>((hdma_length_ - 1u) & 0x7Fu);
+    if (hdma_length_ == 0x7F || dest_overflow) {
+        // All blocks copied (or the destination wrapped past $9FFF).
+        hdma_active_ = false;
+        hdma_length_ = 0x7F;
+        return;
+    }
+    if (!hdma_hblank_mode_) {
+        // GDMA blocks follow each other without a new start-up delay.
+        hdma_block_active_ = true;
+        hdma_block_bytes_ = 0;
     }
 }
 
@@ -640,10 +1101,18 @@ void memory_bus_t::timer_tick() noexcept {
     // the zero/reload window for four complete T-cycles.
     if (timer_reload_delay_ != 0) {
         --timer_reload_delay_;
+        if (timer_reload_delay_ == timer_irq_lead) {
+            // The interrupt request reaches IF two T-cycles before TMA is
+            // reloaded. A running CPU samples IF at the end of the machine
+            // cycle and cannot tell the difference; a halted CPU samples it
+            // two T-cycles into the machine cycle (cpu_t::latch_halt_wakeup)
+            // and wakes in the reload cycle. A TIMA write that cancels the
+            // reload can only happen before this point.
+            request_interrupt(0x04);
+        }
         if (timer_reload_delay_ == 0) {
             io_.at(5) = io_.at(6);
             timer_reloaded_this_cycle_ = true;
-            request_interrupt(0x04);
         }
     }
 

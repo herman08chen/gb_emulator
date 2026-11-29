@@ -5,7 +5,9 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "cpu.h"
 #include "memory_bus.h"
@@ -21,10 +23,33 @@ class emulator_t {
     emulator_t& operator=(const emulator_t&) = delete;
     emulator_t(emulator_t&&) = delete;
     emulator_t& operator=(emulator_t&&) = delete;
+    // Which console to emulate. `automatic` picks the CGB for cartridges
+    // that advertise CGB support (header $0143 bit 7) and the DMG otherwise.
+    enum class model_preference : std::uint8_t { automatic, dmg, cgb };
+    void set_model_preference(model_preference preference) noexcept {
+        model_preference_ = preference;
+    }
+    [[nodiscard]] model_preference preferred_model() const noexcept {
+        return model_preference_;
+    }
+    [[nodiscard]] hardware_model model() const noexcept {
+        return bus_.model();
+    }
     void load_rom(const std::filesystem::path& path);
     void set_boot_rom(std::vector<memory_bus_t::u8> boot_rom);
     void reset(bool boot_rom = false) noexcept;
     void load_save(const std::filesystem::path& path);
+
+    // Save states. A state holds the complete machine (CPU, bus, PPU, APU,
+    // cartridge registers, RAM and RTC) but not the ROM, so it can only be
+    // loaded while the same ROM is loaded. load_state() leaves the machine
+    // unchanged when the state is rejected (std::runtime_error).
+    [[nodiscard]] std::vector<std::uint8_t> save_state();
+    void load_state(std::span<const std::uint8_t> state);
+    void save_state_file(const std::filesystem::path& path);
+    void load_state_file(const std::filesystem::path& path);
+    // Identifies the loaded ROM (title and global checksum) in a state.
+    [[nodiscard]] std::string rom_identity() const;
     void save(const std::filesystem::path& path) const;
     void run_cycles(cycles_t cycles);
     void run_frame();
@@ -69,6 +94,10 @@ class emulator_t {
     [[nodiscard]] const ppu_t& ppu() const noexcept {
         return ppu_;
     }
+    // Acknowledges the frame reported by ppu().frame_ready().
+    void ppu_frame_consumed() noexcept {
+        ppu_.clear_frame_ready();
+    }
     [[nodiscard]] std::string take_serial_output() noexcept {
         return bus_.take_serial_output();
     }
@@ -88,11 +117,17 @@ class emulator_t {
     }
 
   private:
+    void serialize(state_io& io);
     memory_bus_t bus_;
     cpu_t cpu_;
     ppu_t ppu_;
     bool running_{true};
+    model_preference model_preference_{model_preference::automatic};
+    // Master clock in dots (4.194304 MHz) and the CPU clock in CPU T-cycles
+    // (equal at normal speed, twice the dot rate in CGB double speed).
     cycles_t clock_cycles_{};
+    cycles_t cpu_clock_{};
+    void cpu_phase();
     std::string headless_serial_;
 };
 } // namespace gb

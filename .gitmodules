@@ -1,3 +1,0 @@
-[submodule "test-roms/gb-test-roms"]
-	path = test-roms/gb-test-roms
-	url = https://github.com/retrio/gb-test-roms.git

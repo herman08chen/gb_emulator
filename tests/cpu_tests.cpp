@@ -260,6 +260,39 @@ void test_ei_delay_and_halt() {
     assert(cpu.snapshot().halted);
 }
 
+// HALT ends only when an *enabled* interrupt is requested (IE & IF != 0),
+// whatever IME is (Pan Docs "HALT"). A request whose IE bit is clear must not
+// wake the CPU: Mooneye madness/mgb_oam_dma_halt_sprites halts with IE = 0
+// while VBlank requests keep arriving, and relies on staying halted.
+void test_halt_wakes_only_on_enabled_interrupt() {
+    memory_bus_t bus;
+    bus.write(0x0100, 0xF3); // DI
+    bus.write(0x0101, 0x76); // HALT
+    bus.write(0x0102, 0x3C); // INC A
+    bus.write(0xFFFF, 0x00); // IE = 0
+    cpu_t cpu(bus);
+    finish_instruction(cpu); // DI
+    finish_instruction(cpu); // HALT (nothing pending: no HALT bug)
+    assert(cpu.snapshot().halted);
+
+    bus.request_interrupt(0x01); // VBlank requested, but not enabled
+    for (int i = 0; i < 16; ++i) {
+        cpu.step();
+    }
+    assert(cpu.snapshot().halted);
+    assert(cpu.snapshot().pc == 0x0102);
+
+    bus.write(0xFFFF, 0x01); // enable it: IE & IF != 0 -> wake, IME = 0 -> no dispatch
+    const auto a_before = cpu.snapshot().a;
+    for (int i = 0; i < 8 && cpu.snapshot().pc != 0x0103; ++i) {
+        cpu.step();
+    }
+    assert(!cpu.snapshot().halted);
+    assert(cpu.snapshot().pc == 0x0103);
+    assert(cpu.snapshot().a == static_cast<std::uint8_t>(a_before + 1));
+    assert((bus.interrupt_flags() & 0x01u) != 0); // not serviced
+}
+
 void test_invalid_opcode_diagnostic() {
     memory_bus_t bus;
     bus.write(0x0100, 0xD3);
@@ -1055,6 +1088,7 @@ int main() {
     test_branches_and_stack();
     test_decimal_and_flag_operations();
     test_ei_delay_and_halt();
+    test_halt_wakes_only_on_enabled_interrupt();
     test_stop_wake();
     test_opcode_machine_cycles();
     test_memory_access_machine_cycles();

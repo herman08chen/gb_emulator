@@ -499,6 +499,22 @@ int apu_t::channel_output(const unsigned channel) const noexcept {
     return high ? static_cast<int>(volume_.at(channel)) : -static_cast<int>(volume_.at(channel));
 }
 
+// The 4-bit value a channel feeds its DAC (0-15), as the CGB exposes it in
+// PCM12/PCM34. The square and noise channels output their volume or 0; the
+// wave channel its sample shifted by the output level.
+unsigned apu_t::digital_output(const unsigned channel) const noexcept {
+    const int bipolar = channel_output(channel);
+    if (channel == CHANNEL_WAVE) {
+        return active_.at(channel) ? static_cast<unsigned>(bipolar + 7) & 15u : 0u;
+    }
+    return bipolar > 0 ? static_cast<unsigned>(bipolar) : 0u;
+}
+
+std::uint8_t apu_t::pcm(const bool high_pair) const noexcept {
+    const unsigned low = high_pair ? CHANNEL_WAVE : CHANNEL_SQUARE1;
+    return static_cast<std::uint8_t>(digital_output(low) | (digital_output(low + 1u) << 4u));
+}
+
 void apu_t::tick() {
     const bool powered = (static_cast<unsigned>(regs_.at(REG_NR52)) & 0x80u) != 0;
     if (powered) {

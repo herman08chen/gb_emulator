@@ -76,8 +76,8 @@ bool debugger_t::run_for(const std::uint64_t max_cycles) {
     return false;
 }
 
-void debugger_t::reset() {
-    emulator_.reset();
+void debugger_t::reset(const bool boot_rom) {
+    emulator_.reset(boot_rom);
     log_.clear();
     skip_breakpoint_ = false;
 }

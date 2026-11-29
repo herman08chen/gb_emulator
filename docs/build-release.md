@@ -58,8 +58,8 @@ Status: `IPO/LTO enabled for optimized configurations`.
 
 **Correctness (optimized Release):**
 - CTest: **7/7 passed** (`ctest --test-dir cmake-build-release --output-on-failure`)
-- Mooneye configured: **84/84 passed** (`python3 run_all_tests.py --only mooneye --binary ./cmake-build-release/gb_emulator`)
-- Blargg configured: **35 pass, 23 unsupported, 0 fail** (`python3 run_all_tests.py --only rom --binary ./cmake-build-release/gb_emulator --jobs 2`)
+- ROM suites (Mooneye, Blargg, acid2, Mealybug; DMG and CGB): `python3 run_tests.py --build-dir cmake-build-release`
+  (the historical figures previously listed here came from the removed `run_all_tests.py`)
 
 ## Unsupported / not enabled in verified environment
 | Item | Reason |

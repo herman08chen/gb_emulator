@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "save_state.h"
+
 namespace gb {
 
 // DMG register and audio-clock model. Samples are signed, interleaved stereo
@@ -34,6 +36,39 @@ class apu_t {
     [[nodiscard]] u8 read(u16 address) const noexcept;
     void write(u16 address, u8 value) noexcept;
     [[nodiscard]] std::vector<std::int16_t> take_samples() noexcept;
+    // CGB PCM12/PCM34 (FF76/FF77): the 4-bit digital outputs of channels
+    // 1|2 (`high_pair` false) or 3|4, lower channel in the low nibble.
+    [[nodiscard]] std::uint8_t pcm(bool high_pair) const noexcept;
+    // Save states. Queued output samples are not state; they are dropped.
+    void serialize(state_io& io) {
+        io.section("APU ");
+        io.value(regs_);
+        io.value(length_);
+        io.value(length_data_);
+        io.value(length_enabled_);
+        io.value(active_);
+        io.value(phase_);
+        io.value(envelope_timer_);
+        io.value(volume_);
+        io.value(sweep_timer_);
+        io.value(sweep_shadow_);
+        io.value(sweep_addend_);
+        io.value(sweep_completed_addend_);
+        io.value(wave_position_);
+        io.value(wave_countdown_);
+        io.value(wave_accessible_);
+        io.value(wave_window_);
+        io.value(wave_reset_);
+        io.value(wave_phase_);
+        io.value(frame_divider_);
+        io.value(tick_count_);
+        io.value(frame_step_);
+        io.value(sample_phase_);
+        io.value(noise_lfsr_);
+        if (io.loading()) {
+            samples_.clear();
+        }
+    }
 
   private:
     // The sound registers NR10..NR44 at the index (address - 0xFF10) and the
@@ -88,6 +123,7 @@ class apu_t {
     std::vector<std::int16_t> samples_;
 
     [[nodiscard]] int channel_output(unsigned channel) const noexcept;
+    [[nodiscard]] unsigned digital_output(unsigned channel) const noexcept;
     void clock_frame_sequencer() noexcept;
     void clock_length(unsigned channel) noexcept;
     void load_length(unsigned channel, std::uint8_t value) noexcept;

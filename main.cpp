@@ -72,17 +72,45 @@ void print_memory_dump(gb::emulator_t& emulator, std::uint16_t start, std::uint1
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2 || std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h") {
-        std::println("usage: gb_emulator <rom.gb> [--save path] [--boot path] [--cycles N | --frames N | --headless N] [--mooneye]");
+    if (argc < 2) {
+        // No ROM: open the window and let the user pick one.
+        try {
+            gb::emulator_t emulator;
+            const auto result = gb::run_sdl_frontend(emulator, gb::frontend_options_t{});
+            return result.exit_code;
+        } catch (const std::exception& error) {
+            std::println("gb_emulator: {}", error.what());
+            std::println("usage: gb_emulator <rom.gb> [options]   (gb_emulator --help for details)");
+            return 2;
+        }
+    }
+    if (std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h") {
+        std::println("usage: gb_emulator [rom.gb] [--save path] [--boot path] [--cycles N | --frames N | --headless N] [--mooneye]");
+        std::println("  (no arguments)      open the window without a ROM; use the toolbar to load one");
+        std::println("  --save PATH         battery save file (window default: the ROM path with .sav)");
         std::println("  --headless N       run without a window and stop after N T-cycles");
         std::println("  --pass TEXT         serial text that marks a passing test");
         std::println("  --fail TEXT         serial text that marks a failing test");
         std::println("  --mooneye           detect the Mooneye register signature at LD B,B");
         std::println("  --dump-memory S:L   print memory range [S,S+L) as hex on exit (e.g. 0xA000:256)");
+        std::println("  --model M           console: auto (default: CGB for CGB-flagged ROMs), dmg or cgb");
         return argc < 2 ? 2 : 0;
     }
     try {
         gb::emulator_t emulator;
+        // The console model must be known before the ROM is loaded (reset).
+        for (int i = 2; i + 1 < argc; ++i) {
+            if (std::string_view(argv[i]) == "--model") {
+                const std::string_view model = argv[i + 1];
+                if (model == "dmg") {
+                    emulator.set_model_preference(gb::emulator_t::model_preference::dmg);
+                } else if (model == "cgb") {
+                    emulator.set_model_preference(gb::emulator_t::model_preference::cgb);
+                } else if (model != "auto") {
+                    throw std::invalid_argument("--model must be auto, dmg or cgb");
+                }
+            }
+        }
         emulator.load_rom(argv[1]);
         std::filesystem::path save_path;
         bool use_boot_rom = false;
@@ -101,6 +129,10 @@ int main(int argc, char** argv) {
             const std::string_view name = argv[option++];
             if (name == "--mooneye") {
                 mooneye_protocol = true;
+                continue;
+            }
+            if (name == "--model") {
+                ++option; // handled before the ROM was loaded
                 continue;
             }
             if (name == "--save" || name == "--boot" || name == "--cycles" || name == "--frames" ||
@@ -144,10 +176,9 @@ int main(int argc, char** argv) {
         if (!save_path.empty()) {
             emulator.load_save(save_path);
         }
-        if (emulator.bus().cgb_only_cartridge() && !headless && !explicit_execution) {
-            std::println("gb_emulator: CGB hardware not fully implemented; ROM may behave incorrectly");
-            // Allow execution to continue for development/verification purposes;
-            // CGB-specific features will be enabled as they are implemented.
+        if (emulator.bus().cgb_only_cartridge() && emulator.model() != gb::hardware_model::cgb) {
+            std::println("gb_emulator: this cartridge requires a Game Boy Color; running it on the "
+                         "DMG model (--model dmg) shows its \"CGB required\" path");
         }
         if (headless) {
             gb::emulator_t::run_options options;
@@ -182,7 +213,8 @@ int main(int argc, char** argv) {
                 }
             } else {
                 try {
-                    const auto result = gb::run_sdl_frontend(emulator, save_path);
+                    const auto result = gb::run_sdl_frontend(
+                        emulator, gb::frontend_options_t{argv[1], save_path, use_boot_rom});
                     if (!result.audio.audible()) {
                         // The frontend reported the failure details while it
                         // ran; this is the resulting state of the audio output.

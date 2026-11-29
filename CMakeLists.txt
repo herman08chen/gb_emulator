@@ -191,22 +191,32 @@ target_link_libraries(gb_emulator PRIVATE
 )
 gb_add_cxx26(gb_emulator)
 
+# Headless ROM runner with framebuffer capture (no SDL dependency). Used by
+# tools/ppu_test_suite.py together with the standalone tools/imgcompare.py.
+add_executable(gb_test_runner tools/gb_test_runner.cpp)
+target_link_libraries(gb_test_runner PRIVATE gb_core)
+gb_add_cxx26(gb_test_runner)
+
 # Testing
 include(CTest)
 find_package(Python3 COMPONENTS Interpreter)
 
-if(Python3_Interpreter_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test-roms/gb-test-roms")
-    add_custom_target(test_roms
-            COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/test-roms/run_rom_tests.py
-            --binary $<TARGET_FILE:gb_emulator>
-            DEPENDS gb_emulator
+# PPU test suite: dmg-acid2, Mealybug Tearoom, Mooneye and Blargg ROMs with
+# exact framebuffer comparison. Needs `tools/fetch_test_assets.sh` once.
+if(Python3_Interpreter_FOUND)
+    add_custom_target(ppu_test_suite
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/ppu_test_suite.py
+                    --runner $<TARGET_FILE:gb_test_runner>
+            DEPENDS gb_test_runner
             USES_TERMINAL
-            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    )
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
 if(BUILD_TESTING)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME imgcompare_selftest
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_imgcompare.py)
+    endif()
     add_executable(gb_cpu_tests tests/cpu_tests.cpp)
     target_link_libraries(gb_cpu_tests PRIVATE gb_core)
     add_test(NAME gb_cpu_tests COMMAND gb_cpu_tests)
@@ -226,6 +236,11 @@ if(BUILD_TESTING)
     target_link_libraries(gb_ppu_tests PRIVATE gb_core)
     add_test(NAME gb_ppu_tests COMMAND gb_ppu_tests)
     gb_add_cxx26(gb_ppu_tests)
+
+    add_executable(gb_cgb_tests tests/cgb_tests.cpp)
+    target_link_libraries(gb_cgb_tests PRIVATE gb_core)
+    add_test(NAME gb_cgb_tests COMMAND gb_cgb_tests)
+    gb_add_cxx26(gb_cgb_tests)
 
     add_executable(gb_cartridge_edge_tests tests/cartridge_edge_tests.cpp)
     target_link_libraries(gb_cartridge_edge_tests PRIVATE gb_core)
@@ -251,6 +266,19 @@ if(BUILD_TESTING)
     target_link_libraries(gb_audio_tests PRIVATE gb_core SDL3::SDL3)
     add_test(NAME gb_audio_tests COMMAND gb_audio_tests)
     gb_add_cxx26(gb_audio_tests)
+
+    add_executable(gb_save_state_tests tests/save_state_tests.cpp)
+    target_link_libraries(gb_save_state_tests PRIVATE gb_core)
+    target_compile_definitions(gb_save_state_tests PRIVATE GB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME gb_save_state_tests COMMAND gb_save_state_tests)
+    gb_add_cxx26(gb_save_state_tests)
+
+    add_executable(gb_frontend_tests tests/frontend_tests.cpp frontend_sdl.cpp implementation/debugger_ui.cpp)
+    target_link_libraries(gb_frontend_tests PRIVATE gb_core SDL3::SDL3)
+    target_include_directories(gb_frontend_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(gb_frontend_tests PRIVATE GB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME gb_frontend_tests COMMAND gb_frontend_tests)
+    gb_add_cxx26(gb_frontend_tests)
 
     add_executable(gb_debugger_tests
             tests/debugger_tests.cpp
@@ -283,6 +311,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
                 gb_memory_tests
                 gb_phase3_tests
                 gb_ppu_tests
+                gb_cgb_tests
                 gb_apu_tests
                 gb_cartridge_edge_tests
                 gb_memory_edge_tests

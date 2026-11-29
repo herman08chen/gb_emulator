@@ -122,6 +122,10 @@ class banked_cartridge : public cartridge_t {
     [[nodiscard]] const header& metadata() const noexcept override {
         return info;
     }
+    void serialize(state_io& io) override {
+        cartridge_t::serialize(io);
+        io.bytes(ram, true);
+    }
     void load_save(const std::filesystem::path& path) override {
         if (!info.battery || ram.empty()) {
             return;
@@ -202,6 +206,16 @@ class mbc1 final : public banked_cartridge {
     bool mbc1m_upper_bank0_{};
 
   public:
+    void serialize(state_io& io) override {
+        banked_cartridge::serialize(io);
+        io.value(rom_bank_);
+        io.value(bank_high_);
+        io.value(cgb_mode_);
+        io.value(ram_mode_);
+        io.value(ram_enabled_);
+        io.value(multicart_);
+        io.value(mbc1m_upper_bank0_);
+    }
     mbc1(std::vector<u8> data, header metadata, const bool multicart = false, const bool cgb_mode = false)
         : banked_cartridge(std::move(data), std::move(metadata)), multicart_(multicart), cgb_mode_(cgb_mode) {}
     [[nodiscard]] std::size_t selected_rom_bank(const bool lower) const noexcept {
@@ -299,6 +313,12 @@ class mbc2 final : public banked_cartridge {
     std::array<u8, 512> internal_ram_{};
 
   public:
+    void serialize(state_io& io) override {
+        banked_cartridge::serialize(io);
+        io.value(rom_bank);
+        io.value(ram_enabled);
+        io.value(internal_ram_);
+    }
     mbc2(std::vector<u8> data, header metadata)
         : banked_cartridge(std::move(data), std::move(metadata)) {}
     [[nodiscard]] unsigned current_rom_bank() const noexcept override {
@@ -401,6 +421,17 @@ class mbc3 final : public banked_cartridge {
     }
 
   public:
+    void serialize(state_io& io) override {
+        banked_cartridge::serialize(io);
+        io.value(rom_bank);
+        io.value(ram_select);
+        io.value(ram_enabled);
+        io.value(rtc);
+        io.value(latched_rtc);
+        io.value(latch_state);
+        io.value(latched);
+        io.value(rtc_cycles);
+    }
     using banked_cartridge::banked_cartridge;
     [[nodiscard]] unsigned current_rom_bank() const noexcept override {
         return rom_bank ? rom_bank : 1;
@@ -537,6 +568,13 @@ class mbc5 final : public banked_cartridge {
     bool rumble_enabled{};
 
   public:
+    void serialize(state_io& io) override {
+        banked_cartridge::serialize(io);
+        io.value(rom_bank);
+        io.value(ram_bank);
+        io.value(ram_enabled);
+        io.value(rumble_enabled);
+    }
     using banked_cartridge::banked_cartridge;
     [[nodiscard]] unsigned current_rom_bank() const noexcept override {
         return rom_bank;

@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "save_state.h"
+
 namespace gb {
 
 class cartridge_t {
@@ -43,6 +45,10 @@ class cartridge_t {
         return 0;
     }
     virtual void tick() noexcept {}
+    // Save states: the mapper registers, cartridge RAM and RTC (not the ROM).
+    virtual void serialize(state_io& io) {
+        io.section("CART");
+    }
     virtual void load_save(const std::filesystem::path& path);
     virtual void save(const std::filesystem::path& path) const;
 

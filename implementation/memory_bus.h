@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -13,6 +14,11 @@
 #include "cartridge.h"
 
 namespace gb {
+// The console the emulator models. A CGB runs cartridges that advertise CGB
+// support (header byte $0143 bit 7) in CGB mode and all others in DMG
+// compatibility mode ("Non-CGB mode", KEY0 bit 2 set by the boot ROM).
+enum class hardware_model : std::uint8_t { dmg, cgb };
+
 class memory_bus_t {
   public:
     using u8 = std::uint8_t;
@@ -23,6 +29,23 @@ class memory_bus_t {
     explicit memory_bus_t(std::unique_ptr<cartridge_t> cartridge) noexcept;
 
     void insert_cartridge(std::unique_ptr<cartridge_t> cartridge) noexcept;
+    // Selects the console model; takes effect at the next reset().
+    void set_model(hardware_model model) noexcept {
+        model_ = model;
+    }
+    [[nodiscard]] hardware_model model() const noexcept {
+        return model_;
+    }
+    // True on CGB hardware (in either CGB or DMG compatibility mode).
+    [[nodiscard]] bool cgb_hardware() const noexcept {
+        return model_ == hardware_model::cgb;
+    }
+    // True when the CGB enhancements are enabled (CGB mode). False on DMG
+    // hardware and in DMG compatibility mode on a CGB.
+    [[nodiscard]] bool cgb_mode() const noexcept {
+        // SameBoy: compatibility mode when KEY0 bit 2 or bit 3 is set.
+        return cgb_hardware() && (static_cast<unsigned>(key0_) & key0_compat_bits) == 0;
+    }
     void reset(bool boot_rom = false) noexcept;
     void set_boot_rom(std::vector<u8> boot_rom);
     void disable_boot_rom() noexcept;
@@ -44,6 +67,33 @@ class memory_bus_t {
     void set_ppu_write_blocking(bool oam_blocked, bool vram_blocked) noexcept;
     [[nodiscard]] u8 read_ppu(u16 address) const noexcept;
     void write_ppu(u16 address, u8 value) noexcept;
+    // DMG STAT write quirk: a CPU write to STAT behaves as if 0xFF had been
+    // written for one cycle. The bus records the write; the PPU consumes the
+    // flag on its next dot and evaluates the STAT interrupt line with every
+    // source enabled once.
+    [[nodiscard]] bool take_stat_write_glitch() noexcept {
+        const bool glitch = stat_write_glitch_;
+        stat_write_glitch_ = false;
+        return glitch;
+    }
+    // CPU writes to the PPU rendering registers (LCDC, SCY, SCX, BGP, OBP0,
+    // OBP1, WY, WX). The bus stores the value for CPU reads immediately and
+    // queues the write for the PPU, which applies it with the register's
+    // hardware write latency (see ppu_t). Returns the number of writes copied.
+    struct ppu_register_write {
+        u8 index; // register address - 0xFF00
+        u8 value;
+    };
+    static constexpr std::size_t max_ppu_register_writes = 8;
+    std::size_t take_ppu_register_writes(
+        std::array<ppu_register_write, max_ppu_register_writes>& out) noexcept {
+        const std::size_t count = ppu_write_count_;
+        for (std::size_t i = 0; i < count; ++i) {
+            out.at(i) = ppu_writes_.at(i);
+        }
+        ppu_write_count_ = 0;
+        return count;
+    }
     // PPU mode last reported to the bus (0-3); mirrors the STAT mode bits.
     [[nodiscard]] u8 ppu_mode() const noexcept {
         return ppu_mode_;
@@ -122,13 +172,204 @@ class memory_bus_t {
         return cartridge_ != nullptr && cartridge_->metadata().cgb_only;
     }
 
+    // --- CGB ----------------------------------------------------------------
+    static constexpr unsigned key0_dmg_compat = 0x04;
+    static constexpr unsigned key0_compat_bits = 0x0C;
+    static constexpr std::size_t vram_bank_size = 0x2000;
+    static constexpr std::size_t cram_size = 64;
+
+    // PPU view of VRAM: `offset` is relative to 0x8000 (0-0x1FFF). Bank 1
+    // exists only on CGB hardware.
+    [[nodiscard]] u8 vram_byte(const unsigned bank, const u16 offset) const noexcept {
+        return vram_[((bank & 1u) * vram_bank_size) + (offset & 0x1FFFu)];
+    }
+    // RGB555 colour `color` (0-3) of CGB palette `palette` (0-7) in
+    // background (`object` = false) or object colour RAM. Bit 15 is ignored
+    // by the hardware and cleared here.
+    [[nodiscard]] u16 cram_color(const bool object, const unsigned palette, const unsigned color) const noexcept {
+        const auto& ram = object ? obj_cram_ : bg_cram_;
+        const std::size_t index = (((palette & 7u) * 4u) + (color & 3u)) * 2u;
+        return static_cast<u16>((static_cast<unsigned>(ram[index]) |
+                                 (static_cast<unsigned>(ram[index + 1]) << 8u)) & 0x7FFFu);
+    }
+    // Object priority mode (OPRI bit 0): 0 = by OAM index (CGB), 1 = by X
+    // coordinate (DMG). Always 1 on DMG hardware.
+    [[nodiscard]] bool object_priority_by_x() const noexcept {
+        return !cgb_hardware() || (static_cast<unsigned>(opri_) & 1u) != 0;
+    }
+    // CPU-side CGB double speed (KEY1 bit 7).
+    [[nodiscard]] bool double_speed() const noexcept {
+        return double_speed_;
+    }
+    // KEY1 bit 0: a STOP instruction performs a speed switch.
+    [[nodiscard]] bool speed_switch_armed() const noexcept {
+        return cgb_mode() && (static_cast<unsigned>(key1_) & 1u) != 0;
+    }
+    // Performs the speed switch requested by KEY1 (called by STOP). The
+    // CPU then pauses for `speed_switch_pause` machine cycles, during which
+    // DIV does not count (Pan Docs, "FF4D — SPD").
+    static constexpr unsigned speed_switch_pause = 2050;
+    void perform_speed_switch() noexcept;
+    // True while the CPU is paused: a VRAM DMA block is being copied or a
+    // speed switch is in progress. The emulator does not clock the CPU then.
+    [[nodiscard]] bool cpu_stalled() const noexcept {
+        return hdma_block_active_ || speed_switch_pause_ != 0;
+    }
+    // The emulator reports whether the CPU is halted: HBlank DMA blocks do not
+    // start while the CPU is in HALT (Pan Docs, "Bit 7 = 1 — HBlank DMA").
+    void set_cpu_halted(const bool halted) noexcept {
+        cpu_halted_ = halted;
+    }
+    // Clocked once per dot (4.19 MHz) regardless of the CPU speed: the APU,
+    // the cartridge (RTC) and VRAM DMA run in the dot domain on a CGB.
+    void tick_dot_domain() noexcept;
+    // Clocked once per CPU T-cycle (twice per dot in double speed): timer,
+    // serial port and OAM DMA.
+    void tick_cpu_domain() noexcept;
+    // The PPU reports the start of HBlank (mode 0) on lines 0-143 and whether
+    // the LCD is on, which is what an HBlank DMA block waits for.
+    void ppu_hblank_started() noexcept;
+    [[nodiscard]] u8 vram_bank() const noexcept {
+        return vram_bank_;
+    }
+    [[nodiscard]] unsigned wram_bank() const noexcept {
+        return wram_bank_;
+    }
+
+    // CGB palette RAM blocking reported by the PPU (mode 3).
+    void set_cram_blocking(bool blocked) noexcept;
+
+    // Save states: all bus state, the APU and the cartridge's mapper state.
+    // Observers and pending serial text are not state and are kept as they
+    // are; the cartridge ROM is not saved (the same ROM must be loaded).
+    void serialize(state_io& io) {
+        io.section("BUS ");
+        io.value(model_);
+        io.value(key0_);
+        io.value(key1_);
+        io.value(double_speed_);
+        io.value(speed_switch_pause_);
+        io.value(cpu_halted_);
+        io.value(vram_bank_);
+        io.value(wram_bank_);
+        io.value(svbk_);
+        io.value(cgb_fea0_);
+        io.value(opri_);
+        io.value(bcps_);
+        io.value(ocps_);
+        io.value(bg_cram_);
+        io.value(obj_cram_);
+        io.value(undocumented_);
+        io.value(rp_);
+        io.value(cram_blocked_);
+        io.value(hdma_source_);
+        io.value(hdma_dest_);
+        io.value(hdma_length_);
+        io.value(hdma_hblank_mode_);
+        io.value(hdma_active_);
+        io.value(hdma_block_active_);
+        io.value(hdma_pending_hblank_);
+        io.value(hdma_gdma_continue_);
+        io.value(hdma_block_dots_);
+        io.value(hdma_block_bytes_);
+        io.value(hdma_startup_);
+        io.section("MEM ");
+        io.value(test_rom_);
+        io.bytes(boot_rom_);
+        io.value(vram_);
+        io.value(wram_);
+        io.value(oam_);
+        io.value(io_);
+        io.value(hram_);
+        io.value(interrupt_enable_);
+        io.value(boot_enabled);
+        io.value(divider_);
+        io.value(timer_reload_delay_);
+        io.value(timer_reloaded_this_cycle_);
+        io.value(dma_source_);
+        io.value(dma_pending_source_);
+        io.value(dma_index_);
+        io.value(dma_phase_);
+        io.value(dma_startup_delay_);
+        io.value(dma_pending_);
+        io.value(serial_active_);
+        io.value(serial_cycles_);
+        io.value(serial_bits_);
+        io.value(joypad_state_);
+        io.value(ppu_mode_);
+        io.value(oam_scan_row_);
+        io.value(lcd_enabled_);
+        io.value(oam_write_blocked_);
+        io.value(vram_write_blocked_);
+        io.value(stat_write_glitch_);
+        io.value(ppu_writes_);
+        io.value(ppu_write_count_);
+        apu_.serialize(io);
+        bool has_cartridge = cartridge_ != nullptr;
+        io.value(has_cartridge);
+        if (has_cartridge != (cartridge_ != nullptr)) {
+            throw std::runtime_error("save state does not match the loaded cartridge");
+        }
+        if (cartridge_) {
+            cartridge_->serialize(io);
+        }
+    }
+    // Dots between the FF55 write / HBlank start and the
+    // first byte of a VRAM DMA block.
+    static constexpr unsigned hdma_startup_dots = 4;
+
   private:
+    void load_post_boot_cgb_state() noexcept;
+    [[nodiscard]] bool cgb_registers_enabled() const noexcept;
+    [[nodiscard]] u8 read_cgb_io(u16 address) const noexcept;
+    void write_cgb_io(u16 address, u8 value) noexcept;
+    void write_hdma5(u8 value) noexcept;
+    bool cram_blocked_{};
+    void hdma_start_block() noexcept;
+    void hdma_copy_byte() noexcept;
+    [[nodiscard]] u8 hdma_source_byte(u16 address) const noexcept;
+    void write_cram(bool object, u8 value) noexcept;
+    [[nodiscard]] bool cram_blocked() const noexcept;
+    [[nodiscard]] std::size_t wram_offset(u16 address) const noexcept;
+    [[nodiscard]] static std::size_t fea0_index(u16 address) noexcept;
+
+    hardware_model model_{hardware_model::dmg};
+    u8 key0_{};
+    u8 key1_{};
+    bool double_speed_{};
+    unsigned speed_switch_pause_{};
+    bool cpu_halted_{};
+    u8 vram_bank_{};
+    unsigned wram_bank_{1};
+    u8 svbk_{};                       // SVBK as written (bits 0-2)
+    std::array<u8, 0x60> cgb_fea0_{}; // FEA0-FEFF RAM on CGB-D
+    u8 opri_{};
+    u8 bcps_{};
+    u8 ocps_{};
+    std::array<u8, cram_size> bg_cram_{};
+    std::array<u8, cram_size> obj_cram_{};
+    std::array<u8, 4> undocumented_{}; // FF72-FF75
+    u8 rp_{};
+    // VRAM DMA (HDMA1-HDMA5). Addresses are the internal counters.
+    u16 hdma_source_{};
+    u16 hdma_dest_{};
+    u8 hdma_length_{0x7F}; // remaining blocks - 1 (bits 0-6)
+    bool hdma_hblank_mode_{};
+    bool hdma_active_{};   // an HBlank DMA is armed or a GDMA is running
+    bool hdma_block_active_{};
+    bool hdma_pending_hblank_{};
+    bool hdma_gdma_continue_{}; // next GDMA block follows without start-up
+    unsigned hdma_block_dots_{};
+    unsigned hdma_block_bytes_{};
+    unsigned hdma_startup_{};
     std::unique_ptr<cartridge_t> cartridge_;
     apu_t apu_;
     std::array<u8, 0x8000> test_rom_{};
     std::vector<u8> boot_rom_;
-    std::array<u8, 0x2000> vram_{};
-    std::array<u8, 0x2000> wram_{};
+    // Two 8 KiB VRAM banks (bank 1 only reachable on CGB hardware) and eight
+    // 4 KiB WRAM banks (banks 2-7 only reachable in CGB mode).
+    std::array<u8, 2 * vram_bank_size> vram_{};
+    std::array<u8, 0x8000> wram_{};
     std::array<u8, 0xA0> oam_{};
     std::array<u8, 0x80> io_{};
     std::array<u8, 0x7F> hram_{};
@@ -152,6 +393,9 @@ class memory_bus_t {
     bool lcd_enabled_{};
     bool oam_write_blocked_{};
     bool vram_write_blocked_{};
+    bool stat_write_glitch_{};
+    std::array<ppu_register_write, max_ppu_register_writes> ppu_writes_{};
+    std::size_t ppu_write_count_{};
     std::string serial_output_;
     std::function<void(char)> serial_output_callback_;
     std::function<void(u16 address, u8 value, bool write)> access_observer_;
@@ -168,6 +412,7 @@ class memory_bus_t {
     void apply_oam_read_idu_corruption() noexcept;
     [[nodiscard]] u16 oam_word(std::size_t row, unsigned index) const noexcept;
     void set_oam_word(std::size_t row, unsigned index, u16 value) noexcept;
+    void load_post_boot_vram() noexcept;
     void timer_tick() noexcept;
     void timer_increment() noexcept;
     void joypad_interrupt_if_needed(u8 old_value, u8 new_value) noexcept;

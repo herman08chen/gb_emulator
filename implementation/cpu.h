@@ -15,6 +15,7 @@
 
 #include "memory_bus.h"
 #include "operands.h"
+#include "save_state.h"
 
 namespace gb {
 template <auto> inline constexpr bool dependent_false_v = false;
@@ -71,10 +72,13 @@ class cpu_t {
         halted = false;
         stopped = false;
         halt_bug = false;
+        halt_sample_valid_ = false;
     }
 
     void step() {
         ++total_cycles;
+        const bool halt_sampled = halt_sample_valid_;
+        halt_sample_valid_ = false;
         if (pending_idu_access_ != 0) {
             // The increment/decrement unit access of the previous instruction
             // reaches the bus in this machine cycle.
@@ -149,12 +153,19 @@ class cpu_t {
             stopped = false;
         }
         if (halted) {
-            const u8 if_reg = bus.interrupt_flags();
-            const u8 ie_reg = bus.interrupt_enable();
-            // On real DMG, HALT wakes up when:
-            // - IME=1 and IE&IF != 0 (interrupt will be serviced)
-            // - IME=0 and IF != 0 (any interrupt request wakes HALT, but not serviced)
-            const bool wake = (ime && (if_reg & ie_reg) != 0) || (!ime && if_reg != 0);
+            // While halted, the DMG samples the interrupt lines for the
+            // wake-up two T-cycles into the machine cycle (see
+            // latch_halt_wakeup()); without a latched sample (standalone CPU
+            // use) the lines are read now.
+            const u8 if_reg = halt_sampled ? halt_sample_if_ : bus.interrupt_flags();
+            const u8 ie_reg = halt_sampled ? halt_sample_ie_ : bus.interrupt_enable();
+            // HALT ends as soon as an enabled interrupt is requested
+            // (IE & IF != 0), whatever IME is; with IME=1 it is then
+            // serviced, with IME=0 execution simply continues. A request
+            // whose IE bit is clear does not wake the CPU (Pan Docs "HALT";
+            // Mooneye madness/mgb_oam_dma_halt_sprites halts with IE=0 and
+            // relies on staying halted).
+            const bool wake = (if_reg & ie_reg & 0x1Fu) != 0;
             if (wake) {
                 halted = false;
             } else {
@@ -186,6 +197,43 @@ class cpu_t {
         }
     }
 
+    // Samples IE and IF for the HALT wake-up decision of the current
+    // machine cycle. The emulator calls this two T-cycles into every machine
+    // cycle: on the DMG a halted CPU notices an interrupt request two
+    // T-cycles later within the machine cycle than a running CPU, which
+    // checks for interrupts at the machine cycle boundary (documented by
+    // SameBoy's SM83 core and required by the Mooneye PPU interrupt tests
+    // together with the Mealybug Tearoom mode 3 tests).
+    void latch_halt_wakeup() noexcept {
+        halt_sample_if_ = bus.interrupt_flags();
+        halt_sample_ie_ = bus.interrupt_enable();
+        halt_sample_valid_ = true;
+    }
+
+    // Register values the CGB boot ROM leaves behind (Pan Docs, "Power Up
+    // Sequence"): A = $11 identifies a CGB to the cartridge.
+    void load_cgb_post_boot_registers(const bool compatibility_mode, const u8 title_checksum) noexcept {
+        a = 0x11;
+        f = 0x80;
+        c = 0x00;
+        if (compatibility_mode) {
+            b = title_checksum;
+            d = 0x00;
+            e = 0x08;
+            const bool logo_map = title_checksum == 0x43 || title_checksum == 0x58;
+            h = logo_map ? 0x99 : 0x00;
+            l = logo_map ? 0x1A : 0x7C;
+        } else {
+            b = 0x00;
+            d = 0xFF;
+            e = 0x56;
+            h = 0x00;
+            l = 0x0D;
+        }
+    }
+    [[nodiscard]] bool is_halted() const noexcept {
+        return halted;
+    }
     [[nodiscard]] u16 program_counter() const noexcept {
         return pc;
     }
@@ -204,6 +252,39 @@ class cpu_t {
             total_cycles};
     }
 
+    // Save states: every member except the bus reference.
+    void serialize(state_io& io) {
+        io.section("CPU ");
+        for (u8* reg : {&a, &b, &c, &d, &e, &f, &h, &l}) {
+            io.value(*reg);
+        }
+        io.value(sp);
+        io.value(pc);
+        io.value(cycles_until_next_op);
+        io.value(total_cycles);
+        io.value(instructions_retired_);
+        io.value(ime);
+        io.value(ime_enable_delay);
+        io.value(halted);
+        io.value(stopped);
+        io.value(halt_bug);
+        io.value(halt_sample_valid_);
+        io.value(halt_sample_if_);
+        io.value(halt_sample_ie_);
+        io.value(micro_instruction_active_);
+        io.value(micro_opcode_);
+        io.value(micro_stage_);
+        io.value(micro_data_);
+        io.value(micro_cb_opcode_);
+        io.value(micro_address_);
+        io.value(pending_idu_access_);
+        io.value(interrupt_active_);
+        io.value(interrupt_cancelled_);
+        io.value(interrupt_stage_);
+        io.value(interrupt_vector_);
+        io.value(interrupt_mask_);
+    }
+
   private:
     u8 a{}, b{}, c{}, d{}, e{}, f{}, h{}, l{};
     u16 sp{}, pc{};
@@ -215,6 +296,9 @@ class cpu_t {
     bool halted{};
     bool stopped{};
     bool halt_bug{};
+    bool halt_sample_valid_{};
+    u8 halt_sample_if_{};
+    u8 halt_sample_ie_{};
 
     // Instructions in this path make their external bus transaction during
     // the corresponding machine cycle instead of during opcode dispatch.
@@ -626,7 +710,7 @@ class cpu_t {
         if (opcode == 0x10) {
             if (micro_stage_ == 1) {
                 (void)bus.read(immediate_address);
-                stopped = true;
+                enter_stop();
                 advance_pc<>(1);
                 ++micro_stage_;
             }
@@ -1574,8 +1658,18 @@ class cpu_t {
         halt_bug = trigger_halt_bug;
     }
 
+    // STOP either performs an armed CGB speed switch (KEY1 bit 0), after
+    // which the bus pauses the CPU, or enters STOP mode.
+    void enter_stop() noexcept {
+        if (bus.speed_switch_armed()) {
+            bus.perform_speed_switch();
+        } else {
+            stopped = true;
+        }
+    }
+
     void STOP() {
-        stopped = true;
+        enter_stop();
         cycles_until_next_op += 1;
         advance_pc<>(1);
     }

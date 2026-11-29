@@ -8,7 +8,9 @@ nothing executes in the background while paused.
 ## Opening the debugger
 
 Run the emulator normally (`./cmake-build-debug/gb_emulator <rom>`), then
-press **F1** or **`** (backtick) to toggle the debugger panel.
+click **Debug** in the toolbar or press **F1** or **`** (backtick) to toggle
+the debugger panel. The toolbar's **Pause/Run**, **Step** and **Reset**
+buttons drive the same debugger, and **VRAM** shows the tile data.
 
 ## Controls
 
@@ -27,7 +29,8 @@ press **F1** or **`** (backtick) to toggle the debugger panel.
 | `PgUp` / `PgDn` | Memory view ± 16 rows (256 bytes) |
 | `Enter` | Confirm hex input |
 | `Backspace` | Edit hex input |
-| `Esc` | Cancel input → close panel → quit the app |
+| `Esc` | Cancel input → close panel (Esc in the game view quits) |
+| `F2` / `F4` | Save / load state (current slot; also in the game view) |
 
 Game keys (arrows, Z/X, Backspace/Enter) are ignored while the panel is
 visible. A breakpoint hit pauses execution, opens the panel automatically,
@@ -75,4 +78,4 @@ closed and no breakpoints, emulation runs exactly as before.
   exactly one instruction; it does not affect emulation behavior.
 
 Tests: `tests/debugger_tests.cpp` (`gb_debugger_tests`, part of CTest and
-`run_all_tests.py`).
+therefore of `run_tests.py`).

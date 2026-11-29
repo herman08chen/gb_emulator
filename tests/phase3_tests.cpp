@@ -140,12 +140,18 @@ void test_timer_overflow_reload_phase() {
     assert(bus.read(0xFF05) == 0x00);
     assert((static_cast<unsigned>(bus.read(0xFF0F)) & 0x04u) == 0);
 
-    for (unsigned cycle = 0; cycle < 3; ++cycle) {
-        bus.tick();
-    }
-    assert(bus.read(0xFF05) == 0x00);
+    // The interrupt request reaches IF two T-cycles before TMA is reloaded
+    // (four T-cycles after the overflow). A running CPU samples IF only at
+    // the end of the machine cycle and cannot tell the difference; a halted
+    // CPU samples it two T-cycles into the machine cycle.
+    bus.tick();
     assert((static_cast<unsigned>(bus.read(0xFF0F)) & 0x04u) == 0);
+    bus.tick();
+    assert(bus.read(0xFF05) == 0x00);
+    assert((static_cast<unsigned>(bus.read(0xFF0F)) & 0x04u) != 0);
 
+    bus.tick();
+    assert(bus.read(0xFF05) == 0x00);
     bus.tick();
     assert(bus.read(0xFF05) == 0x42);
     assert((static_cast<unsigned>(bus.read(0xFF0F)) & 0x04u) != 0);

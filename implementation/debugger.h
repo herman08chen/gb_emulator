@@ -64,7 +64,9 @@ class debugger_t {
     [[nodiscard]] bool paused() const noexcept {
         return paused_;
     }
-    void reset();
+    // Resets the emulator (through the boot ROM when `boot_rom` is set and
+    // one is loaded) and clears the instruction log; breakpoints are kept.
+    void reset(bool boot_rom = false);
 
     // --- breakpoints -------------------------------------------------------
     void add_breakpoint(std::uint16_t address);
