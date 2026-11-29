@@ -199,7 +199,6 @@ class rom_only final : public banked_cartridge {
 class mbc1 final : public banked_cartridge {
     u8 rom_bank_{1};
     u8 bank_high_{};
-    bool cgb_mode_ = false;
     bool ram_mode_{};
     bool ram_enabled_{};
     bool multicart_{};
@@ -210,31 +209,14 @@ class mbc1 final : public banked_cartridge {
         banked_cartridge::serialize(io);
         io.value(rom_bank_);
         io.value(bank_high_);
-        io.value(cgb_mode_);
         io.value(ram_mode_);
         io.value(ram_enabled_);
         io.value(multicart_);
         io.value(mbc1m_upper_bank0_);
     }
-    mbc1(std::vector<u8> data, header metadata, const bool multicart = false, const bool cgb_mode = false)
-        : banked_cartridge(std::move(data), std::move(metadata)), cgb_mode_(cgb_mode), multicart_(multicart) {}
+    mbc1(std::vector<u8> data, header metadata, const bool multicart = false)
+        : banked_cartridge(std::move(data), std::move(metadata)), multicart_(multicart) {}
     [[nodiscard]] std::size_t selected_rom_bank(const bool lower) const noexcept {
-        // CGB ROM banking at $4000-$7FFF (conditional on cgb_mode_)
-        if (cgb_mode_) {
-            // CGB mode: use bank number from write to $FF00-$FFFF
-            // For CGB, bank 0 maps to $6000-$7FFF window, banks 1-$N map to $4000-$5FFF
-            // For simplicity, use rom_bank_ with CGB windowing
-            if (lower) {
-                return static_cast<std::size_t>(rom_bank_ & 0x0Fu);
-            }
-            auto bank = static_cast<std::size_t>(rom_bank_ & 0x1Fu) |
-                        (static_cast<std::size_t>(bank_high_) << 5u);
-            if ((bank & 0x1Fu) == 0) {
-                ++bank;
-            }
-            return bank;
-        }
-        // DMG mode - original logic
         if (multicart_) {
             // MBC1M: 2-bit outer bank (4000-5FFF) selects a 256KB region; 4-bit inner
             // bank (2000-3FFF, bits 0-3) selects a 16KB bank within that region.
