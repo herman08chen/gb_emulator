@@ -46,6 +46,11 @@ class apu_t {
         cgb_ = cgb;
     }
     void tick();
+    // The state the boot ROM leaves at the hand-off to the cartridge, from
+    // the times (T-cycles from power-on, see boot_timing.h) at which it
+    // powered the sound unit on, triggered the last note of the start-up
+    // chime and handed off. Call after reset().
+    void load_post_boot_state(std::uint32_t apu_on, std::uint32_t chime, std::uint32_t handoff) noexcept;
     [[nodiscard]] u8 read(u16 address) const noexcept;
     void write(u16 address, u8 value) noexcept;
     [[nodiscard]] std::vector<std::int16_t> take_samples() noexcept;
@@ -141,6 +146,8 @@ class apu_t {
     [[nodiscard]] int channel_output(unsigned channel) const noexcept;
     [[nodiscard]] unsigned digital_output(unsigned channel) const noexcept;
     void clock_frame_sequencer() noexcept;
+    [[nodiscard]] unsigned square_period(unsigned channel) const noexcept;
+    void skip_ticks(std::uint32_t ticks) noexcept;
     void clock_length(unsigned channel) noexcept;
     void load_length(unsigned channel, std::uint8_t value) noexcept;
     void trigger_channel(unsigned channel) noexcept;

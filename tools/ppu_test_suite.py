@@ -12,10 +12,11 @@ Options::
     --only GROUP       run one group (repeatable). DMG: acid2, mealybug,
                        mooneye-image, mooneye-ppu, mooneye-regression,
                        mooneye-misc, mooneye-mbc, mealybug-extra, blargg,
-                       blargg-singles.
+                       blargg-singles, boot.
                        CGB: cgb-acid2, cgb-mealybug, cgb-mooneye-image,
                        cgb-mooneye, cgb-mooneye-acceptance, cgb-mooneye-mbc,
-                       cgb-mealybug-extra, cgb-blargg, cgb-blargg-singles
+                       cgb-mealybug-extra, cgb-blargg, cgb-blargg-singles,
+                       cgb-boot
     --filter TEXT      only tests whose name contains TEXT
     --out DIR          artifact directory (default: test-results/ppu)
     -j N               parallel jobs (default: CPU count)
@@ -37,6 +38,13 @@ Verification
 * CGB groups run the same ROMs with ``--model cgb``. CGB images are RGB:
   each RGB555 component c becomes ``(c << 3) | (c >> 2)``, the conversion
   cgb-acid2 prescribes and the Mealybug Tearoom CGB references use.
+* Boot groups (boot, cgb-boot) run real boot ROM images from ``bootroms/``
+  (built by tools/fetch_test_assets.sh from ISSOtm's disassemblies; they are
+  copyrighted and git-ignored). Every boot ROM must hand off to $0100 with
+  the CPU registers Pan Docs lists for that machine, and dmg-acid2/cgb-acid2
+  must then still match their hardware captures. The Mooneye boot_* tests
+  run once per boot ROM of their console family and are judged against the
+  hardware results in their headers for that exact machine (``hardware``).
 
 A machine-readable summary is written to ``<out>/summary.json``.
 
@@ -112,12 +120,6 @@ KNOWN_UNSUPPORTED = {
     "mooneye:acceptance/boot_regs-mgb.gb": "MGB model",
     "mooneye:acceptance/boot_regs-sgb.gb": "SGB model",
     "mooneye:acceptance/boot_regs-sgb2.gb": "SGB2 model",
-    "mooneye:acceptance/boot_div-dmgABCmgb.gb":
-        "needs exact post-boot DIV phase; boot ROM is not emulated (pre-existing, not PPU)",
-    "mooneye:acceptance/boot_hwio-dmgABCmgb.gb":
-        "needs exact post-boot I/O state; boot ROM is not emulated (pre-existing, not PPU)",
-    "mooneye:acceptance/serial/boot_sclk_align-dmgABCmgb.gb":
-        "needs the serial clock phase left by the boot ROM; boot ROM is not emulated (pre-existing, not PPU)",
     "cgb-mealybug-extra:hdma_timing-C.gb":
         "double-speed STAT timing around HBlank not emulated exactly: 3 of 48 results differ "
         "(STAT reads 24, 27, 35; HDMA start/stop and durations match)",
@@ -177,8 +179,6 @@ def cgb_expectation(rel: str) -> str | None:
         return "targets AGB hardware"
     if suffix == "cgb0":
         return "targets the CGB0 boot ROM"
-    if name in ("boot_div-cgbABCDE", "boot_hwio-C"):
-        return "needs the exact post-boot DIV/I/O state; boot ROM is not emulated"
     return None
 
 
@@ -330,6 +330,73 @@ def mealybug_extra_tests(model: str, group: str) -> list[dict]:
     return tests
 
 
+# Boot ROM images (bootroms/<name>.bin) the emulator can run, grouped by the
+# console model they run on. "hardware" names the machine in the terms of the
+# Mooneye "Verified results" headers ("DMG 0", "DMG B", "MGB", "CGB D", ...).
+# "handoff" is the register state at the jump to $0100 (Pan Docs, "Power Up
+# Sequence"); for the CGB it depends on the cartridge, so it is keyed by ROM.
+# The SGB, AGB and Stadium 2 images are built too but not run: the emulator
+# models neither the SGB nor the AGB.
+BOOTROMS = ROOT / "bootroms"
+MOONEYE_SOURCES = EXTERNAL / "mooneye-test-suite"
+_DMG_HANDOFF = {"a": 0x01, "f": 0xB0, "b": 0x00, "c": 0x13, "d": 0x00, "e": 0xD8, "h": 0x01, "l": 0x4D}
+_CGB_HANDOFF = {
+    # CGB mode (cgb-acid2 is CGB-flagged).
+    "cgb-acid2.gbc": {"a": 0x11, "f": 0x80, "b": 0x00, "c": 0x00, "d": 0xFF, "e": 0x56, "h": 0x00, "l": 0x0D},
+    # DMG compatibility mode, non-Nintendo licensee: B = 0, HL = $007C.
+    "dmg-acid2.gb": {"a": 0x11, "f": 0x80, "b": 0x00, "c": 0x00, "d": 0x00, "e": 0x08, "h": 0x00, "l": 0x7C},
+}
+BOOT_ROMS = {
+    "dmg": (
+        {"name": "dmg0", "hardware": "DMG 0",
+         "handoff": {"a": 0x01, "f": 0x00, "b": 0xFF, "c": 0x13, "d": 0x00, "e": 0xC1, "h": 0x84, "l": 0x03}},
+        {"name": "dmg", "hardware": "DMG B", "handoff": _DMG_HANDOFF},
+        {"name": "mgb", "hardware": "MGB", "handoff": {**_DMG_HANDOFF, "a": 0xFF}},
+    ),
+    "cgb": (
+        {"name": "cgb0", "hardware": "CGB 0", "handoff": _CGB_HANDOFF},
+        {"name": "cgb", "hardware": "CGB D", "handoff": _CGB_HANDOFF},
+        {"name": "cgbE", "hardware": "CGB E", "handoff": _CGB_HANDOFF},
+    ),
+}
+# Mooneye tests that depend on what the boot ROM leaves behind, by family.
+# Each runs with every boot ROM of its family: on the other boot ROMs the
+# header records a hardware failure, which the emulator must reproduce.
+MOONEYE_BOOT = {
+    "dmg": ("acceptance/boot_div-dmg0.gb", "acceptance/boot_div-dmgABCmgb.gb",
+            "acceptance/boot_hwio-dmg0.gb", "acceptance/boot_hwio-dmgABCmgb.gb",
+            "acceptance/boot_regs-dmg0.gb", "acceptance/boot_regs-dmgABC.gb",
+            "acceptance/boot_regs-mgb.gb", "acceptance/serial/boot_sclk_align-dmgABCmgb.gb"),
+    "cgb": ("misc/boot_div-cgb0.gb", "misc/boot_div-cgbABCDE.gb", "misc/boot_hwio-C.gb",
+            "misc/boot_regs-cgb.gb"),
+}
+BOOT_ACID2 = {
+    "dmg": (("dmg-acid2.gb", "dmg-acid2/img/reference-dmg.png"),),
+    "cgb": (("cgb-acid2.gbc", "cgb-acid2/img/reference.png"),
+            ("dmg-acid2.gb", "dmg-acid2/img/reference-cgb.png")),
+}
+
+
+def boot_tests(model: str, group: str, mooneye: pathlib.Path | None) -> list[dict]:
+    tests: list[dict] = []
+    for boot in BOOT_ROMS[model]:
+        image = BOOTROMS / f"{boot['name']}.bin"
+        common = {"group": group, "model": model, "boot": image, "hardware": boot["hardware"]}
+        for rom, reference in BOOT_ACID2[model]:
+            handoff = boot["handoff"][rom] if model == "cgb" else boot["handoff"]
+            tests.append({"name": f"{group}:{boot['name']}/{rom}", "kind": "image",
+                          "rom": EXTERNAL / rom, "expected": EXTERNAL / reference,
+                          "boot_handoff": handoff, **common})
+        if mooneye is None:
+            continue
+        for rel in MOONEYE_BOOT[model]:
+            tests.append({"name": f"{group}:{boot['name']}/{rel}", "kind": "mooneye",
+                          "rom": mooneye / rel, "source": MOONEYE_SOURCES / rel.replace(".gb", ".s"),
+                          **common})
+    return tests
+
+
+
 def find_mooneye() -> pathlib.Path | None:
     return next((p for p in MOONEYE_CANDIDATES if p.is_dir()), None)
 
@@ -399,6 +466,8 @@ def build_tests(groups: set[str] | None) -> list[dict]:
     if want("blargg") or want("blargg-singles"):
         tests += blargg_tests("dmg", "blargg" if want("blargg") else "",
                               "blargg-singles" if want("blargg-singles") else "")
+    if want("boot"):
+        tests += boot_tests("dmg", "boot", mooneye)
 
     # ---------------------------------------------------------------- CGB --
     if want("cgb-acid2"):
@@ -477,6 +546,8 @@ def build_tests(groups: set[str] | None) -> list[dict]:
     if want("cgb-blargg") or want("cgb-blargg-singles"):
         tests += blargg_tests("cgb", "cgb-blargg" if want("cgb-blargg") else "",
                               "cgb-blargg-singles" if want("cgb-blargg-singles") else "")
+    if want("cgb-boot"):
+        tests += boot_tests("cgb", "cgb-boot", mooneye)
     return tests
 
 
@@ -498,16 +569,21 @@ def run_test(test: dict, runner: pathlib.Path, out_root: pathlib.Path) -> dict:
     if "known_unsupported" in test:
         result["known_unsupported"] = test["known_unsupported"]
     result["model"] = test.get("model", "dmg")
-    for key in ("source", "no_reference", "hardware_differs"):
+    for key in ("source", "no_reference", "hardware_differs", "hardware", "boot"):
         if test.get(key):
             result[key] = str(test[key])
     if not pathlib.Path(test["rom"]).exists():
         result.update({"status": "missing", "detail": "ROM not found; run tools/fetch_test_assets.sh"})
         return result
+    if test.get("boot") and not pathlib.Path(test["boot"]).exists():
+        result.update({"status": "missing", "detail": "boot ROM not found; run tools/fetch_test_assets.sh"})
+        return result
 
     command = [str(runner), str(test["rom"]), "--json", str(out / "run.json"),
                "--max-cycles", str(test.get("max_cycles", 120_000_000)),
                "--model", test.get("model", "dmg")]
+    if test.get("boot"):
+        command += ["--boot", str(test["boot"])]
     if test.get("partial_results"):
         partial = test["partial_results"]
         command += ["--dump-memory", f"{partial['address']:04X}:{partial['count']}"]
@@ -538,6 +614,21 @@ def run_test(test: dict, runner: pathlib.Path, out_root: pathlib.Path) -> dict:
         return result
     result["stop_reason"] = run["stop_reason"]
     result["t_cycles"] = run["t_cycles"]
+    if test.get("boot"):
+        result["boot_exit_cycles"] = run.get("boot_exit_cycles")
+        result["boot_handoff"] = run.get("boot_handoff")
+        if run.get("boot_exit_cycles") is None:
+            result.update({"status": "fail", "detail": "the boot ROM never unmapped itself (no write to $FF50)"})
+            return result
+        if (expected_regs := test.get("boot_handoff")) is not None:
+            got = run["boot_handoff"]
+            wrong = [f"{reg.upper()}={got[reg]:02X} (want {want:02X})" for reg, want in expected_regs.items()
+                     if got.get(reg) != want]
+            if got.get("pc") != 0x0100 or got.get("sp") != 0xFFFE:
+                wrong.append(f"PC={got.get('pc', 0):04X} SP={got.get('sp', 0):04X} (want 0100/FFFE)")
+            if wrong:
+                result.update({"status": "fail", "detail": "boot hand-off registers differ: " + ", ".join(wrong)})
+                return result
 
     if test["kind"] == "serial" and test.get("reference_text"):
         reference = pathlib.Path(test["reference_text"]).read_text()

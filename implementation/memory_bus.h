@@ -14,6 +14,7 @@
 
 #include "bit_util.h"
 #include "apu.h"
+#include "boot_timing.h"
 #include "cartridge.h"
 #include "hardware.h"
 
@@ -51,6 +52,9 @@ class memory_bus_t {
         return cgb_hardware() && (static_cast<unsigned>(key0_) & key0_compat_bits) == 0;
     }
     void reset(bool boot_rom = false) noexcept;
+    // When the boot ROM of this model would hand control to the loaded
+    // cartridge (the state reset() sets up when it skips the boot ROM).
+    [[nodiscard]] boot_timing::handoff post_boot_handoff() const noexcept;
     void set_boot_rom(std::vector<u8> boot_rom);
     void disable_boot_rom() noexcept;
     [[nodiscard]] bool boot_rom_enabled() const noexcept {
@@ -306,7 +310,6 @@ class memory_bus_t {
         io.value(dma_startup_delay_);
         io.value(dma_pending_);
         io.value(serial_active_);
-        io.value(serial_cycles_);
         io.value(serial_bits_);
         io.value(joypad_state_);
         io.value(ppu_mode_);
@@ -410,7 +413,6 @@ class memory_bus_t {
     u8 dma_startup_delay_{};
     bool dma_pending_{};
     bool serial_active_{};
-    u16 serial_cycles_{};
     u8 serial_bits_{};
     u8 joypad_state_{joypad_released};
     u8 ppu_mode_{};

@@ -30,6 +30,12 @@
 //   --max-cycles N      hard T-cycle budget (default 200,000,000). Reaching it
 //                       is reported as "timeout".
 //
+// --boot PATH runs a boot ROM image (bootroms/, see tools/fetch_test_assets.sh)
+// from address 0 instead of starting in the post-boot state. The report then
+// records "boot_exit_cycles" (the T-cycle at which the boot ROM unmapped
+// itself, or null) and the CPU registers at that point as "boot_handoff".
+// LD B,B executed while the boot ROM is mapped is not a breakpoint.
+//
 // The captured image is the last *completed* frame, i.e. the frame the LCD is
 // showing at the stop point. Pixel shades are mapped to the 8-bit grey levels
 // prescribed by dmg-acid2 and the Mealybug Tearoom tests:
@@ -53,7 +59,9 @@
 #include <format>
 #include <fstream>
 #include <limits>
+#include <iterator>
 #include <memory>
+#include <optional>
 #include <print>
 #include <string>
 #include <string_view>
@@ -262,7 +270,7 @@ void usage() {
     std::println(stderr,
                  "usage: gb_test_runner ROM [--out IMAGE.png] [--json REPORT.json]\n"
                  "                      [--until-ldbb] [--frames N] [--max-cycles N]\n"
-                 "                      [--model auto|dmg|cgb] [--dmg-shades]\n"
+                 "                      [--model auto|dmg|cgb] [--dmg-shades] [--boot BOOT.bin]\n"
                  "  --dmg-shades  on a CGB in DMG compatibility mode, save the DMG shades\n"
                  "                (greyscale, as on a DMG) instead of the RGB colours");
 }
@@ -291,6 +299,7 @@ int main(int argc, char** argv) {
         unsigned dump_address = 0;
         unsigned dump_length = 0;
         bool dmg_shades = false;
+        std::filesystem::path boot_rom;
         auto model = gb::emulator_t::model_preference::automatic;
         for (std::size_t i = 2; i < args.size(); ++i) {
             const std::string_view arg = args.at(i);
@@ -340,6 +349,8 @@ int main(int argc, char** argv) {
                 } else {
                     throw std::invalid_argument("--model must be auto, dmg or cgb");
                 }
+            } else if (arg == "--boot") {
+                boot_rom = value();
             } else if (arg == "--max-cycles") {
                 max_cycles = parse_u64(value());
             } else {
@@ -355,6 +366,22 @@ int main(int argc, char** argv) {
         gb::emulator_t emulator;
         emulator.set_model_preference(model);
         emulator.load_rom(rom);
+        if (!boot_rom.empty()) {
+            std::ifstream input(boot_rom, std::ios::binary);
+            if (!input) {
+                throw std::runtime_error("unable to open boot ROM " + boot_rom.string());
+            }
+            std::vector<std::uint8_t> image((std::istreambuf_iterator<char>(input)), {});
+            if (image.size() != gb::memory_map::boot_rom_dmg_size && image.size() != gb::memory_map::boot_rom_cgb_size) {
+                throw std::runtime_error(std::format("boot ROM {} has {} bytes; expected {} (DMG) or {} (CGB)",
+                                                     boot_rom.string(), image.size(), gb::memory_map::boot_rom_dmg_size,
+                                                     gb::memory_map::boot_rom_cgb_size));
+            }
+            emulator.set_boot_rom(std::move(image));
+            emulator.reset(true);
+        }
+        std::optional<std::uint64_t> boot_exit_cycles;
+        std::string boot_handoff = "null";
 
         std::uint64_t cycles = 0;
         std::uint64_t frames_seen = 0;
@@ -366,8 +393,17 @@ int main(int argc, char** argv) {
             const std::uint8_t opcode = emulator.bus().read_unrestricted(pc);
             const auto retired = emulator.cpu().instructions_retired();
             // Advance one T-cycle at a time so that frame boundaries are exact.
+            const bool boot_mapped = emulator.bus().boot_rom_enabled();
             emulator.run_cycles(1);
             ++cycles;
+            if (boot_mapped && !emulator.bus().boot_rom_enabled() && !boot_exit_cycles) {
+                boot_exit_cycles = cycles;
+                const auto s = emulator.cpu().snapshot();
+                boot_handoff = std::format(
+                    "{{\"a\": {}, \"f\": {}, \"b\": {}, \"c\": {}, \"d\": {}, \"e\": {}, \"h\": {}, "
+                    "\"l\": {}, \"sp\": {}, \"pc\": {}}}",
+                    s.a, s.f, s.b, s.c, s.d, s.e, s.h, s.l, s.sp, s.pc);
+            }
             if (emulator.ppu().frame_ready()) {
                 emulator.ppu_frame_consumed();
                 ++frames_seen;
@@ -416,7 +452,7 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            if (until_ldbb && emulator.cpu().instructions_retired() != retired && opcode == ld_b_b_opcode &&
+            if (until_ldbb && !boot_mapped && emulator.cpu().instructions_retired() != retired && opcode == ld_b_b_opcode &&
                 emulator.cpu().program_counter() == static_cast<std::uint16_t>(pc + 1)) {
                 stop_reason = "ldbb";
                 const auto s = emulator.cpu().snapshot();
@@ -488,10 +524,13 @@ int main(int argc, char** argv) {
         const std::string report = std::format(
             "{{\n  \"rom\": \"{}\",\n  \"stop_reason\": \"{}\",\n  \"t_cycles\": {},\n"
             "  \"frames\": {},\n  \"model\": \"{}\",\n  \"mooneye_signature\": \"{}\",\n  \"image\": \"{}\",\n"
-            "  \"serial\": \"{}\",\n  \"memory\": \"{}\"\n}}\n",
+            "  \"serial\": \"{}\",\n  \"memory\": \"{}\",\n  \"boot_rom\": \"{}\",\n"
+            "  \"boot_exit_cycles\": {},\n  \"boot_handoff\": {}\n}}\n",
             json_escape(rom.generic_string()), stop_reason, cycles, frames_seen,
             emulator.model() == gb::hardware_model::cgb ? "cgb" : "dmg", mooneye,
-            json_escape(out_image.generic_string()), json_escape(serial), memory);
+            json_escape(out_image.generic_string()), json_escape(serial), memory,
+            json_escape(boot_rom.generic_string()),
+            boot_exit_cycles ? std::to_string(*boot_exit_cycles) : std::string("null"), boot_handoff);
         if (!out_json.empty()) {
             if (out_json.has_parent_path()) {
                 std::filesystem::create_directories(out_json.parent_path());

@@ -14,8 +14,10 @@ Stages
 3. ROM        every ROM suite of ``tools/ppu_test_suite.py``, on both the DMG
               and the CGB: dmg-acid2 and cgb-acid2, Mealybug Tearoom (PPU,
               HDMA, MBC3 RTC), Mooneye (acceptance, misc, emulator-only MBC,
-              manual-only and madness image tests) and Blargg (combined ROMs
-              and every single, sound included). The suite's own expectation
+              manual-only and madness image tests), Blargg (combined ROMs
+              and every single, sound included) and the real boot ROMs in
+              bootroms/ (hand-off registers, acid2 after a real boot, and
+              Mooneye's boot_* tests judged per machine). The suite's own expectation
               tables are used, so this program and the suite can never
               disagree about what a result means.
 
@@ -31,8 +33,8 @@ Every result lands in exactly one category:
             "fail: <model>"), or it targets another console model or CGB
             revision. Matching the hardware's failure is correct behaviour.
   KNOWN     the test should pass but does not because of a documented
-            emulator limitation (e.g. the boot ROM is not emulated, so the
-            exact post-boot DIV phase is unknown). The reason is printed.
+            emulator limitation (e.g. without a boot ROM image the exact
+            post-boot DIV phase is unknown). The reason is printed.
   NO-REF    there is no hardware reference to compare with (a placeholder
             image, no capture for this model, or a capture of another model
             that real hardware of the emulated model is known not to match;
@@ -245,30 +247,38 @@ GROUP_TITLES = {
     "cgb-mealybug-extra": "CGB · Mealybug HDMA / MBC3 RTC",
     "cgb-blargg": "CGB · Blargg on CGB",
     "cgb-blargg-singles": "CGB · Blargg singles on CGB",
+    "boot": "DMG · real boot ROMs (DMG0 / DMG / MGB)",
+    "cgb-boot": "CGB · real boot ROMs (CGB0 / CGB / CGB E)",
 }
 
 
 MOONEYE_SOURCES = ROOT / "test-roms" / "external" / "mooneye-test-suite"
 
 
-def _model_token_matches(token: str, model: str) -> bool:
-    """Whether a model name from a Mooneye header covers the emulated model:
-    an ABC-revision DMG ("DMG", "DMG ABC", not "DMG 0") or a revision-D CGB
-    ("CGB", "CGB ABCDE", not "CGB 0")."""
+# The machine each emulated model stands for when no boot ROM says otherwise:
+# an ABC-revision DMG and a revision-D CGB.
+DEFAULT_MACHINE = {"dmg": "DMG B", "cgb": "CGB D"}
+
+
+def _machine_token_matches(token: str, machine: str) -> bool:
+    """Whether a machine name from a Mooneye header ("DMG", "DMG ABC",
+    "DMG 0", "MGB", "CGB ABCDE", ...) covers `machine` ("DMG B", "DMG 0",
+    "MGB", "CGB 0", "CGB D", "CGB E")."""
     words = token.strip().upper().split()
-    if not words or words[0] != model.upper():
+    name, _, revision = machine.upper().partition(" ")
+    if not words or words[0] != name:
         return False
-    if len(words) == 1:
-        return True
-    revisions = words[1]
-    return ("B" in revisions) if model == "dmg" else ("D" in revisions)
+    return len(words) == 1 or (bool(revision) and revision in words[1])
 
 
 def mooneye_hardware_result(rom_name: str, model: str,
-                            source: pathlib.Path | None = None) -> tuple[str | None, str]:
+                            source: pathlib.Path | None = None,
+                            machine: str | None = None) -> tuple[str | None, str]:
     """'pass' / 'fail' as recorded for real hardware of `model` in the ROM's
     source header ("; Verified results: pass: ... fail: ..."), or None.
-    `source` overrides the Mooneye source path derived from `rom_name`."""
+    `source` overrides the Mooneye source path derived from `rom_name`;
+    `machine` names the exact machine (set when a real boot ROM ran)."""
+    machine = machine or DEFAULT_MACHINE.get(model, model.upper())
     if source is None:
         source = MOONEYE_SOURCES / rom_name.replace(".gb", ".s")
     try:
@@ -286,7 +296,7 @@ def mooneye_hardware_result(rom_name: str, model: str,
                     found[key] = [t for t in text.split(":", 1)[1].split(",") if t.strip() not in ("", "-")]
         break
     for key in ("pass", "fail"):
-        if any(_model_token_matches(t, model) for t in found.get(key, [])):
+        if any(_machine_token_matches(t, machine) for t in found.get(key, [])):
             return key, f"{key}: {', '.join(t.strip() for t in found[key])}"
     return None, ""
 
@@ -300,6 +310,7 @@ def known_category(reason: str) -> str:
 def interpret_rom(r: dict) -> dict:
     """Maps a ppu_test_suite result onto the categories above."""
     name = r["name"].split(":", 1)[1]
+    rom_name = name.split("/", 1)[1] if r.get("boot") else name
     group = r["group"]
     status = r["status"]
     known = r.get("known_unsupported")
@@ -335,9 +346,9 @@ def interpret_rom(r: dict) -> dict:
     # Mooneye: real-hardware results recorded in the ROM's source decide.
     if r["kind"] == "mooneye" and status != "error":
         model = r.get("model", "dmg")
-        label = "CGB" if model == "cgb" else "DMG"
+        label = r.get("hardware") or ("CGB" if model == "cgb" else "DMG")
         source = pathlib.Path(r["source"]) if r.get("source") else None
-        hardware, header = mooneye_hardware_result(name, model, source)
+        hardware, header = mooneye_hardware_result(rom_name, model, source, r.get("hardware"))
         if hardware == "fail":
             if status == "pass":
                 return result("rom", group, name, "FAIL", detail,

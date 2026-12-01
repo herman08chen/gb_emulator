@@ -81,4 +81,46 @@ if [ ! -f "$BUILT/mbc3_rtc.gb" ]; then
         done
     fi
 fi
+
+# Boot ROMs, assembled from ISSOtm's disassemblies (codeberg.org/ISSOtm/gb-bootroms)
+# and checked byte for byte against the repository's sha256sums.txt. The
+# images are Nintendo's copyrighted code: they go to bootroms/ (git-ignored)
+# and must never be committed. Needs RGBDS 0.6 or later; a pinned 0.9.4 is
+# downloaded like the 0.5.2 above.
+BOOTROMS="$ROOT/bootroms"
+BOOTROM_MODELS="dmg0:dmg:256 dmg:dmg:256 mgb:dmg:256 sgb:sgb:256 sgb2:sgb:256 cgb0:cgb:2304 cgb:cgb:2304 cgbE:cgb:2304 agb0:cgb:2304 agb:cgb:2304 stadium2:stadium2:1008"
+if [ ! -f "$BOOTROMS/cgbE.bin" ]; then
+    if [ "$(uname -s)-$(uname -m)" != "Linux-x86_64" ]; then
+        echo "note: skipping the boot ROMs (prebuilt RGBDS is Linux x86_64 only);" \
+             "build codeberg.org/ISSOtm/gb-bootroms with RGBDS >= 0.6 and copy bin/*.bin to $BOOTROMS" >&2
+    else
+        clone https://codeberg.org/ISSOtm/gb-bootroms.git gb-bootroms e10154ee7962873d9fa7ec02be6a6d4299bad208
+        BOOT_RGBDS_VERSION=0.9.4
+        BOOT_RGBDS_SHA256=d0de420924d980bfd6bfb571c4aa1f0da76b7843c1896692464dabd45c8a2776
+        BOOT_RGBDS="$DEST/rgbds-$BOOT_RGBDS_VERSION"
+        if [ ! -x "$BOOT_RGBDS/rgbasm" ]; then
+            mkdir -p "$BOOT_RGBDS"
+            curl -sSfL -o "$BOOT_RGBDS/rgbds.tar.xz" \
+                "https://github.com/gbdev/rgbds/releases/download/v$BOOT_RGBDS_VERSION/rgbds-linux-x86_64.tar.xz"
+            echo "$BOOT_RGBDS_SHA256  $BOOT_RGBDS/rgbds.tar.xz" | sha256sum -c --quiet -
+            tar -C "$BOOT_RGBDS" -xf "$BOOT_RGBDS/rgbds.tar.xz"
+        fi
+        # The same steps as the repository's Makefile, without needing make.
+        BOOT_SRC="$DEST/gb-bootroms"
+        rm -rf "$BOOT_SRC/obj" "$BOOT_SRC/bin"
+        mkdir -p "$BOOT_SRC/obj" "$BOOT_SRC/bin"
+        for entry in $BOOTROM_MODELS; do
+            IFS=: read -r model asm size <<<"$entry"
+            (cd "$BOOT_SRC" &&
+                "$BOOT_RGBDS/rgbasm" -p 0xFF -D "$model" -I src/ -o "obj/$model.o" "src/$asm.asm" &&
+                "$BOOT_RGBDS/rgblink" -p 0 -o "bin/$model.bin" "obj/$model.o" &&
+                truncate -s "$size" "bin/$model.bin")
+        done
+        (cd "$BOOT_SRC" && sha256sum -c --quiet sha256sums.txt)
+        mkdir -p "$BOOTROMS"
+        cp "$BOOT_SRC"/bin/*.bin "$BOOTROMS/"
+    fi
+fi
 echo "test assets ready in $DEST"
+[ -f "$BOOTROMS/cgbE.bin" ] && echo "boot ROMs ready in $BOOTROMS (git-ignored; do not commit)"
+true

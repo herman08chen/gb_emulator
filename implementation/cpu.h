@@ -205,6 +205,16 @@ class cpu_t {
         halt_sample_valid_ = true;
     }
 
+    // The DMG boot ROM ends its header check with ADD A,[$014D], where A is
+    // $19 plus the bytes $0134-$014C, and leaves the flags of that addition
+    // in F: Z is set for a valid header, and H and C depend on the checksum
+    // byte (Pan Docs' $B0 is the common case).
+    void load_dmg_post_boot_flags(const u8 header_sum, const u8 header_checksum) noexcept {
+        a = header_sum;
+        add_to_a(header_checksum, false);
+        a = dmg_post_boot_registers.a;
+    }
+
     // Register values the CGB boot ROM leaves behind (Pan Docs, "Power Up
     // Sequence"): A = $11 identifies a CGB to the cartridge.
     void load_cgb_post_boot_registers(const bool compatibility_mode, const u8 title_checksum) noexcept {

@@ -27,6 +27,9 @@ constexpr std::uint64_t halt_sample_phase = 1;
 constexpr std::uint8_t ld_b_b_opcode = 0x40;
 constexpr std::array<std::uint8_t, 6> mooneye_pass_registers{3, 5, 8, 13, 21, 34};
 constexpr std::uint8_t mooneye_fail_register = 0x42;
+// The DMG boot ROM's header check starts its sum at $19 (see
+// cpu_t::load_dmg_post_boot_flags).
+constexpr unsigned dmg_header_check_seed = 0x19;
 } // namespace
 
 emulator_t::emulator_t() noexcept : bus_(), cpu_(bus_), ppu_(bus_) {}
@@ -67,6 +70,14 @@ void emulator_t::reset(const bool boot_rom) noexcept {
     bus_.set_model(model);
     bus_.reset(boot_rom);
     cpu_.reset(boot_rom ? cpu_t::reset_mode::boot_rom : cpu_t::reset_mode::post_boot);
+    if (const auto* cartridge = bus_.cartridge();
+        model == hardware_model::dmg && !bus_.boot_rom_enabled() && cartridge != nullptr) {
+        unsigned sum = dmg_header_check_seed;
+        for (std::uint16_t address = cart_header::title; address < cart_header::header_checksum; ++address) {
+            sum += cartridge->read(address);
+        }
+        cpu_.load_dmg_post_boot_flags(static_cast<std::uint8_t>(sum), cartridge->read(cart_header::header_checksum));
+    }
     if (model == hardware_model::cgb && !bus_.boot_rom_enabled()) {
         const auto* cartridge = bus_.cartridge();
         const auto checksum =
@@ -74,6 +85,14 @@ void emulator_t::reset(const bool boot_rom) noexcept {
         cpu_.load_cgb_post_boot_registers(!bus_.cgb_mode(), checksum);
     }
     ppu_.reset();
+    if (!bus_.boot_rom_enabled()) {
+        // The boot ROM switched the LCD on part way through its run: bring the
+        // PPU from the start of a frame to its position at the hand-off.
+        for (auto dots = boot_timing::frame_position(bus_.post_boot_handoff()); dots != 0; --dots) {
+            ppu_.tick();
+        }
+        ppu_.clear_frame_ready();
+    }
     running_ = true;
     clock_cycles_ = 0;
     cpu_clock_ = 0;

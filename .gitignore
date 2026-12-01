@@ -115,6 +115,11 @@ screenshot*.png
 # ------------------------------------------------------------------------------
 test-roms/
 
+# Boot ROM images (Nintendo's copyrighted code), built locally from
+# codeberg.org/ISSOtm/gb-bootroms by tools/fetch_test_assets.sh. NEVER commit.
+/bootroms/
+*.bin
+
 # Save files / runtime artifacts that may appear during local testing
 *.sav
 *.rtc

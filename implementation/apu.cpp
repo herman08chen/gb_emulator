@@ -637,6 +637,54 @@ std::uint8_t apu_t::pcm(const bool high_pair) const noexcept {
     return static_cast<std::uint8_t>(digital_output(low) | (digital_output(low + 1u) << 4u));
 }
 
+// T-cycles of one full duty cycle of square channel `channel`.
+unsigned apu_t::square_period(const unsigned channel) const noexcept {
+    const unsigned low = channel == CHANNEL_SQUARE1 ? REG_NR13 : REG_NR23;
+    const unsigned high = channel == CHANNEL_SQUARE1 ? REG_NR14 : REG_NR24;
+    const unsigned frequency = combine_frequency(regs_.at(low), regs_.at(high));
+    return std::max(1u, duty_steps * 4u * (max_frequency + 1u - frequency));
+}
+
+// Advances the sound unit by `ticks` powered T-cycles at once. Only valid
+// while the wave and noise channels are off and the sweep does not calculate
+// (period 0): the frame sequencer and the duty positions then advance
+// independently of each other.
+void apu_t::skip_ticks(const std::uint32_t ticks) noexcept {
+    for (unsigned channel = 0; channel < 2; ++channel) {
+        if (active_.at(channel)) {
+            phase_.at(channel) = static_cast<unsigned>((phase_.at(channel) + std::uint64_t{ticks}) %
+                                                       square_period(channel));
+        }
+    }
+    if ((ticks & 1u) != 0u) {
+        clock_2mhz_ = !clock_2mhz_;
+    }
+    const std::uint64_t divider = std::uint64_t{frame_divider_} + ticks;
+    for (std::uint64_t step = divider / frame_sequencer_period; step != 0; --step) {
+        clock_frame_sequencer();
+    }
+    frame_divider_ = static_cast<unsigned>(divider % frame_sequencer_period);
+}
+
+// The boot ROMs power the sound unit on, set the master volume and panning
+// and play the start-up chime on channel 1: two notes, the second at
+// frequency $7C1, with NR11 = $80 (50% duty) and NR12 = $F3 (volume 15,
+// decreasing every 3/64 s). The first note leaves nothing behind once the
+// second is triggered, and the second has died away by the hand-off: the
+// channel is still on (NR52 reads $F1) at volume 0.
+void apu_t::load_post_boot_state(const std::uint32_t apu_on, const std::uint32_t chime,
+                                 const std::uint32_t handoff) noexcept {
+    write(io::nr52, nr52_power);
+    write(io::nr11, 0x80);
+    write(io::nr12, 0xF3);
+    write(io::nr51, 0xF3);
+    write(io::nr50, 0x77);
+    skip_ticks(chime - apu_on);
+    write(io::nr13, 0xC1);
+    write(io::nr14, 0x87);
+    skip_ticks(handoff - chime);
+}
+
 void apu_t::tick() {
     const bool powered = (static_cast<unsigned>(regs_.at(REG_NR52)) & nr52_power) != 0;
     if (powered) {
@@ -648,11 +696,7 @@ void apu_t::tick() {
             if (!active_.at(channel)) {
                 continue;
             }
-            const unsigned low = channel == CHANNEL_SQUARE1 ? REG_NR13 : REG_NR23;
-            const unsigned high = channel == CHANNEL_SQUARE1 ? REG_NR14 : REG_NR24;
-            const unsigned frequency = combine_frequency(regs_.at(low), regs_.at(high));
-            const unsigned period = std::max(1u, duty_steps * 4u * (max_frequency + 1u - frequency));
-            if (++phase_.at(channel) >= period) {
+            if (++phase_.at(channel) >= square_period(channel)) {
                 phase_.at(channel) = 0;
             }
         }

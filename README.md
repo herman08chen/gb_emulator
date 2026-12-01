@@ -113,6 +113,17 @@ its pinned Linux x86_64 binary is available. If assets cannot be fetched or
 built on a platform, unavailable tests are reported as `MISSING`, not silently
 omitted.
 
+The script also assembles the boot ROMs from ISSOtm's disassemblies
+(codeberg.org/ISSOtm/gb-bootroms, with a pinned RGBDS 0.9.4), checks them
+against that repository's SHA-256 sums, and puts them in `bootroms/`. They are
+Nintendo's copyrighted code: `bootroms/` is git-ignored and must never be
+committed. The `boot` and `cgb-boot` ROM groups run them (`--boot` in
+`gb_test_runner`). Each one has to hand off to `$0100` with the Pan Docs
+register values, dmg-acid2/cgb-acid2 have to match their hardware captures
+after a real boot, and Mooneye's `boot_*` tests are judged against the
+recorded results for each exact machine (DMG 0, DMG ABC, MGB, CGB 0, CGB D,
+CGB E).
+
 Useful focused commands:
 
 ```bash
@@ -134,7 +145,12 @@ This project emphasizes hardware behavior and regression testing; its test
 suite is not a guarantee of compatibility with every commercial game.
 
 - The boot ROM is not emulated by default. A compatible boot ROM can be
-  supplied with `--boot`.
+  supplied with `--boot`. Without one, the emulator starts in the state the
+  DMG (A/B/C) or CGB boot ROM would leave at `$0100`, including the DIV
+  phase, the PPU's position in the frame and the sound unit
+  (`implementation/boot_timing.h`). Only the boot ROM's scratch RAM and the
+  boot animation's last picture differ. The DMG0, MGB and SGB boot states are
+  available only with their boot ROMs.
 - Three CGB double-speed STAT reads in Mealybug `hdma_timing-C` differ from
   hardware by about one dot.
 - No game-level smoke-test suite is currently included.

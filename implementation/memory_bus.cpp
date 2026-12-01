@@ -39,6 +39,7 @@ constexpr unsigned rp_writable = 0xC1;
 constexpr unsigned rp_read_ones = 0x3E;
 // SVBK bits 0-2 select the WRAM bank at D000 (0 selects bank 1).
 constexpr unsigned svbk_bank_mask = 0x07;
+constexpr u16 power_on_divider = 4; // T-cycles; see memory_bus_t::reset
 // STAT: the interrupt source selects are writable; the mode, the LY=LYC
 // flag and the unused bit 7 are not.
 constexpr unsigned stat_writable = stat::mode0_irq | stat::mode1_irq | stat::mode2_irq | stat::lyc_irq;
@@ -57,6 +58,10 @@ constexpr u8 oam_dma_start_delay = 8;
 // Serial transfer clock: one bit every 512 T-cycles (8192 Hz), or every 16
 // T-cycles with the CGB high-speed clock (262144 Hz) (Pan Docs, "Serial
 // Data Transfer").
+// The internal serial clock is divided from the system counter (DIV's
+// 16-bit internal counter): one bit shifts per 512 T-cycles (8192 Hz), or
+// per 16 T-cycles with the CGB fast clock. Its edges therefore align with
+// the reset time, not with the SC write (Mooneye boot_sclk_align).
 constexpr unsigned serial_bit_period = 512;
 constexpr unsigned serial_bit_period_fast = 16;
 // The DMG OAM corruption bug works on rows of 8 bytes (4 words).
@@ -117,19 +122,23 @@ struct register_value {
     u16 address;
     u8 value;
 };
+// The boot ROMs leave SC, DMA, OBP0 and OBP1 alone: they keep their power-on
+// value of 0 (SC reads $7E on a DMG and in compatibility mode, $7C in CGB
+// mode). The sound registers and DIV follow from boot_timing.h.
 constexpr std::array dmg_post_boot_registers{
     register_value{io::lcdc, lcdc::lcd_enable | lcdc::tile_data | lcdc::bg_enable},
     register_value{io::bgp, 0xFC},
-    register_value{io::obp0, 0xFF},
-    register_value{io::obp1, 0xFF},
     register_value{io::if_, irq::vblank},
 };
-constexpr std::array cgb_post_boot_registers{
-    register_value{io::sc, 0x7F},
-    register_value{io::dma, 0x00},
-    register_value{io::obp0, 0x00}, // OBP0/OBP1: uninitialised by the boot ROM, 0 at reset
-    register_value{io::obp1, 0x00},
-};
+constexpr u8 dmg_boot_bank_write = 0x01;
+constexpr u8 cgb_boot_bank_write = 0x11;
+// The CGB boot ROM fills the wave RAM with alternating $00 and $FF bytes.
+constexpr u8 cgb_boot_wave_odd_byte = 0xFF;
+// The CGB boot ROM clears the tile map at $98A0-$99CF with a general-purpose
+// VRAM DMA from $D300, which leaves the source and destination registers
+// pointing past the transfer.
+constexpr u16 cgb_boot_hdma_source = 0xD430;
+constexpr u16 cgb_boot_hdma_dest = 0x99D0;
 
 // The DMG boot ROM's logo in VRAM (see load_post_boot_vram).
 constexpr std::size_t first_logo_tile = 1;
@@ -166,7 +175,6 @@ void memory_bus_t::reset(const bool boot_rom) noexcept {
     dma_startup_delay_ = 0;
     dma_pending_ = false;
     serial_active_ = false;
-    serial_cycles_ = 0;
     serial_bits_ = 0;
     joypad_state_ = joypad_released;
     serial_output_.clear();
@@ -208,21 +216,44 @@ void memory_bus_t::reset(const bool boot_rom) noexcept {
     // CGB flag or $04 (DMG compatibility mode) before it unmaps itself.
     key0_ = 0;
     boot_enabled = boot_rom && !boot_rom_.empty();
+    if (boot_enabled) {
+        // Power-on phase of the internal divider. Measured with Mooneye's
+        // boot_div tests on the DMG0, DMG, MGB, CGB0, CGB and CGB E boot ROMs:
+        // all of them need the counter one M-cycle ahead of a zero start
+        // (DIV at $0100 is then $18 / $AB as in Pan Docs, "Power Up Sequence").
+        divider_ = power_on_divider;
+        io_.at(io::offset(io::div)) = high_byte(divider_);
+    }
     if (!boot_enabled && cgb_hardware()) {
         const unsigned flag = cartridge_ ? cartridge_->read(cart_header::cgb_flag) : 0u;
         key0_ = static_cast<u8>((flag & cart_header::cgb_flag_compatible) != 0 ? flag : key0_dmg_compat);
     }
     if (!boot_enabled) {
-        // DMG register values after the boot ROM has handed control to the
+        // Register values after the boot ROM has handed control to the
         // cartridge at 0x0100.
         for (const auto& [address, value] : dmg_post_boot_registers) {
             io_.at(io::offset(address)) = value;
         }
+        // The boot ROM unmaps itself by writing $01 (DMG) or $11 (CGB) to BANK.
+        io_.at(io::offset(io::bank)) = cgb_hardware() ? cgb_boot_bank_write : dmg_boot_bank_write;
+        // The divider and the sound unit have run since power-on; the PPU's
+        // position is set by the emulator (emulator_t::reset).
+        const auto handoff = post_boot_handoff();
+        divider_ = static_cast<u16>(power_on_divider + handoff.cycles);
+        io_.at(io::offset(io::div)) = high_byte(divider_);
+        apu_.load_post_boot_state(handoff.apu_on, handoff.chime, handoff.cycles);
         load_post_boot_vram();
         if (cgb_hardware()) {
             load_post_boot_cgb_state();
         }
     }
+}
+
+boot_timing::handoff memory_bus_t::post_boot_handoff() const noexcept {
+    if (!cgb_hardware()) {
+        return boot_timing::dmg();
+    }
+    return boot_timing::cgb(cartridge_ ? cgb_compat::header_info(*cartridge_) : cgb_compat::header{}, cgb_mode());
 }
 
 // VRAM contents left behind by the DMG boot ROM, which this emulator skips
@@ -272,8 +303,16 @@ void memory_bus_t::load_post_boot_vram() noexcept {
 // priority) and the compatibility palettes chosen from the cartridge header
 // (cgb_compat_palettes.h).
 void memory_bus_t::load_post_boot_cgb_state() noexcept {
-    for (const auto& [address, value] : cgb_post_boot_registers) {
-        io_.at(io::offset(address)) = value;
+    for (unsigned i = 0; i < io::wave_ram_end - io::wave_ram_start; ++i) {
+        apu_.write(static_cast<u16>(io::wave_ram_start + i), (i & 1u) != 0 ? cgb_boot_wave_odd_byte : u8{0});
+    }
+    hdma_source_ = cgb_boot_hdma_source;
+    hdma_dest_ = cgb_boot_hdma_dest;
+    // Every BG colour is white after the boot ROM's fade; in compatibility
+    // mode palette 0 then receives the chosen BG palette.
+    for (std::size_t i = 0; i < bg_cram_.size(); i += cgb_palette::bytes_per_color) {
+        bg_cram_.at(i) = low_byte(rgb555_white);
+        bg_cram_.at(i + 1) = high_byte(rgb555_white);
     }
     const auto palettes = cgb_compat::select_palettes(cartridge_ ? cgb_compat::header_info(*cartridge_)
                                                                  : cgb_compat::header{});
@@ -285,15 +324,15 @@ void memory_bus_t::load_post_boot_cgb_state() noexcept {
                                                      cgb_boot_cleared_map_end - cgb_boot_cleared_map_start), u8{0});
     }
     if (cgb_mode()) {
-        for (std::size_t i = 0; i < bg_cram_.size(); i += cgb_palette::bytes_per_color) {
-            bg_cram_.at(i) = low_byte(rgb555_white);
-            bg_cram_.at(i + 1) = high_byte(rgb555_white);
-        }
         opri_ = 0;
         bcps_ = cgb_palette::auto_increment; // auto-increment, index wrapped back to 0 (reads $C0)
-        ocps_ = 0x00; // never written (reads $40)
+        // One byte written through OCPD with auto-increment (reads $C1).
+        ocps_ = cgb_palette::auto_increment | 1u;
         return;
     }
+    // In compatibility mode the boot ROM leaves both button groups
+    // deselected after reading the buttons for a manual palette choice.
+    io_.at(io::offset(io::p1)) = joyp::select_mask;
     opri_ = 1;
     // The index registers point past the uploaded palettes: one BG palette
     // and two object palettes. BCPS reads $C8 after the upload, OCPS $D0.
@@ -458,7 +497,6 @@ void memory_bus_t::write_io(const u16 address, const u8 value) noexcept {
         io_.at(io::offset(io::sc)) = value;
         if ((static_cast<unsigned>(value) & sc::transfer_start) != 0) {
             serial_active_ = (static_cast<unsigned>(value) & sc::internal_clock) != 0; // External clock transfers need a link partner.
-            serial_cycles_ = 0;
             serial_bits_ = 0;
         }
         return;
@@ -865,6 +903,7 @@ void memory_bus_t::tick_dot_domain() noexcept {
 }
 
 void memory_bus_t::tick_cpu_domain() noexcept {
+    const u16 divider_before = divider_;
     if (speed_switch_pause_ != 0) {
         // DIV does not count while the CPU is paused after a speed switch.
         --speed_switch_pause_;
@@ -876,8 +915,11 @@ void memory_bus_t::tick_cpu_domain() noexcept {
             (cgb_mode() && (static_cast<unsigned>(io_.at(io::offset(io::sc))) & sc::clock_speed) != 0)
                 ? serial_bit_period_fast
                 : serial_bit_period;
-        if (serial_active_ && ++serial_cycles_ >= serial_period) {
-            serial_cycles_ = 0;
+        // A bit shifts on each falling edge of the counter bit that toggles
+        // every half period.
+        const unsigned clock_bit = serial_period / 2u;
+        const bool serial_edge = (divider_before & clock_bit) != 0 && (divider_ & clock_bit) == 0;
+        if (serial_active_ && serial_edge) {
             if (++serial_bits_ == std::numeric_limits<u8>::digits) {
                 serial_active_ = false;
                 serial_bits_ = 0;
@@ -1106,7 +1148,10 @@ std::size_t memory_bus_t::wram_offset(const u16 address) const noexcept {
     if (offset < memory_map::wram_bank_size) {
         return offset;
     }
-    return (static_cast<std::size_t>(cgb_mode() ? wram_bank_ : 1u) * memory_map::wram_bank_size) +
+    // SVBK stays in effect until the boot ROM unmaps: the CGB boot ROM sets
+    // KEY0 to DMG compatibility mode and then still reads its palette
+    // buffer from the WRAM bank it selected.
+    return (static_cast<std::size_t>(cgb_registers_enabled() ? wram_bank_ : 1u) * memory_map::wram_bank_size) +
            (offset - memory_map::wram_bank_size);
 }
 
