@@ -6,7 +6,7 @@
 #include "hardware.h"
 #include "memory_bus.h"
 
-// DMG PPU — see ppu.h for the overview and docs/ppu.md for the timing model.
+// DMG PPU; the timing constants and pipeline behavior are documented in ppu.h.
 //
 // Conventions used in this file
 // -----------------------------
@@ -554,7 +554,7 @@ void ppu_t::begin_transfer() noexcept {
 // pipeline emits its last pixel. The pipeline is run ahead on a copy of its
 // state; register writes that would land within those dots are not taken
 // into account (they cannot change the outcome unless they change the
-// remaining mode 3 duration, see docs/ppu.md).
+// remaining mode 3 duration).
 void ppu_t::transfer_lookahead() noexcept {
     if (mode3_end_ != no_mode3_end ||
         t_.position < static_cast<int>(width) - static_cast<int>(pipeline_lag)) {

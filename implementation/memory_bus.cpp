@@ -547,7 +547,7 @@ memory_bus_t::u8 memory_bus_t::read_memory(const u16 address) noexcept {
 }
 
 // CGB-D: FEA0-FEFF is RAM; addresses from $FEC0 alias $FEF0-$FEFF (SameBoy;
-// other CGB revisions differ, see docs/cgb.md).
+// other CGB revisions differ).
 std::size_t memory_bus_t::fea0_index(const u16 address) noexcept {
     const unsigned mirrored = address >= cgb_fea0_mirror_start
                                   ? cgb_fea0_mirror_target + (address % cgb_fea0_mirror_size)

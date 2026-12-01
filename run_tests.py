@@ -11,8 +11,7 @@ Stages
 1. Build      ``cmake --build <build-dir>`` (skipped with ``--no-build``).
 2. Unit       every CTest test (the C++ ``gb_*_tests`` binaries and the
               ``imgcompare`` self-test), read from CTest's JUnit report.
-3. Python     the ``unittest`` modules in ``tests/`` that CTest does not run.
-4. ROM        every ROM suite of ``tools/ppu_test_suite.py``, on both the DMG
+3. ROM        every ROM suite of ``tools/ppu_test_suite.py``, on both the DMG
               and the CGB: dmg-acid2 and cgb-acid2, Mealybug Tearoom (PPU,
               HDMA, MBC3 RTC), Mooneye (acceptance, misc, emulator-only MBC,
               manual-only and madness image tests) and Blargg (combined ROMs
@@ -73,7 +72,6 @@ import xml.etree.ElementTree as ElementTree
 ROOT = pathlib.Path(__file__).resolve().parent
 REPORT_DIR = ROOT / "test-results" / "all"
 BUILD_CANDIDATES = ("cmake-build-release", "build", "cmake-build-debug")
-PYTHON_TEST_MODULES = ("tests.test_audit_counts",)
 
 # --------------------------------------------------------------------------
 # Presentation
@@ -225,57 +223,7 @@ def run_ctest(build_dir: pathlib.Path, jobs: int) -> list[dict]:
 
 
 # --------------------------------------------------------------------------
-# Stage 3: Python unittest modules
-# --------------------------------------------------------------------------
-# Runs in a subprocess (isolation from this process) and prints one JSON
-# record per test.
-UNITTEST_DRIVER = r"""
-import json, sys, unittest
-sys.path.insert(0, sys.argv[1])
-records = []
-class Collector(unittest.TestResult):
-    def addSuccess(self, test): records.append((test.id(), "pass", ""))
-    def addFailure(self, test, err): records.append((test.id(), "fail", self._exc_info_to_string(err, test)))
-    def addError(self, test, err): records.append((test.id(), "error", self._exc_info_to_string(err, test)))
-    def addSkip(self, test, reason): records.append((test.id(), "skip", reason))
-    def addExpectedFailure(self, test, err): records.append((test.id(), "xfail", ""))
-    def addUnexpectedSuccess(self, test): records.append((test.id(), "xpass", ""))
-suite = unittest.defaultTestLoader.loadTestsFromNames(sys.argv[2:])
-suite.run(Collector())
-print(json.dumps(records))
-"""
-
-
-def run_python_tests() -> list[dict]:
-    proc = subprocess.run([sys.executable, "-c", UNITTEST_DRIVER, str(ROOT), *PYTHON_TEST_MODULES],
-                          cwd=ROOT, capture_output=True, text=True, timeout=600)
-    try:
-        records = json.loads(proc.stdout.strip().splitlines()[-1])
-    except (IndexError, json.JSONDecodeError):
-        return [result("python", "unittest", ", ".join(PYTHON_TEST_MODULES), "FAIL",
-                       "could not load the test modules", note=proc.stderr[-2000:])]
-    category = {"pass": "PASS", "fail": "FAIL", "error": "FAIL", "skip": "EXPECTED",
-                "xfail": "EXPECTED", "xpass": "XPASS"}
-    out = []
-    for test_id, status, detail in records:
-        name = test_id.removeprefix("tests.")
-        lines = [line for line in detail.strip().splitlines() if line.strip()]
-        # The exception line ("AssertionError: ...") says what went wrong.
-        error_line = next((line for line in reversed(lines)
-                           if line.split(":", 1)[0].strip().endswith(("Error", "Exception"))), lines[-1] if lines else "")
-        if status == "skip":
-            # A test that skips itself because its ROM is absent did not run.
-            cat = "MISSING" if "not found" in detail.lower() else "EXPECTED"
-            out.append(result("python", "unittest", name, cat, f"skipped by the test: {detail}"))
-            continue
-        out.append(result("python", "unittest", name, category[status],
-                          error_line[:110] if status != "pass" else "",
-                          note=detail[-1500:] if status in ("fail", "error") else ""))
-    return out
-
-
-# --------------------------------------------------------------------------
-# Stage 4: ROM suites (tools/ppu_test_suite.py)
+# Stage 3: ROM suites (tools/ppu_test_suite.py)
 # --------------------------------------------------------------------------
 GROUP_TITLES = {
     "acid2": "DMG · dmg-acid2",
@@ -556,7 +504,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--build-dir", type=pathlib.Path,
                         help=f"CMake build directory (default: first of {', '.join(BUILD_CANDIDATES)})")
     parser.add_argument("--no-build", action="store_true", help="do not rebuild before testing")
-    parser.add_argument("--only", action="append", choices=("unit", "python", "rom"),
+    parser.add_argument("--only", action="append", choices=("unit", "rom"),
                         help="run only these stages (repeatable)")
     parser.add_argument("--filter", help="ROM stage: only tests whose name contains TEXT")
     parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
@@ -566,7 +514,7 @@ def main(argv: list[str] | None = None) -> int:
 
     color = sys.stdout.isatty() and not args.no_color and "NO_COLOR" not in os.environ
     printer = Printer(Style(color), args.verbose)
-    stages = set(args.only) if args.only else {"unit", "python", "rom"}
+    stages = set(args.only) if args.only else {"unit", "rom"}
     started = time.monotonic()
     sections: list[tuple[str, list[dict]]] = []
 
@@ -574,7 +522,7 @@ def main(argv: list[str] | None = None) -> int:
     printer.heading("Game Boy emulator — full test run")
     print(f" project    {ROOT}")
     print(f" build dir  {build_dir if build_dir else printer.s.category('FAIL', 'not found (configure CMake first)')}")
-    print(f" stages     {', '.join(s for s in ('build', 'unit', 'python', 'rom') if s in stages or (s == 'build' and not args.no_build))}")
+    print(f" stages     {', '.join(s for s in ('build', 'unit', 'rom') if s in stages or (s == 'build' and not args.no_build))}")
 
     if build_dir is not None and not args.no_build and ("unit" in stages or "rom" in stages):
         printer.heading("1 · Build")
@@ -592,15 +540,9 @@ def main(argv: list[str] | None = None) -> int:
         sections.append(("C++ unit tests (CTest)", unit))
         print_group(printer, "CTest", unit)
 
-    if "python" in stages:
-        printer.heading("3 · Python self-tests")
-        python = run_python_tests()
-        sections.append(("Python self-tests", python))
-        print_group(printer, "unittest", python)
-
     runner = None
     if "rom" in stages:
-        printer.heading("4 · ROM test suites (exact framebuffer / signature / serial checks)")
+        printer.heading("3 · ROM test suites (exact framebuffer / signature / serial checks)")
         if sys.stdout.isatty():
             print()
         roms, runner = run_rom_suites(build_dir, args.jobs, args.filter, printer)

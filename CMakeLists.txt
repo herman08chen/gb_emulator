@@ -2,32 +2,23 @@
 cmake_minimum_required(VERSION 3.20)
 project(gb_emulator)
 
-# C++26 is required. GCC 15+ is the only supported compiler.
-# CMake 3.28 does not know the CXX26 dialect, so we pass the flag per-target.
-# CMake 3.30+ understands C++26 via CMAKE_CXX_STANDARD; for older versions
-# the per-target -std=c++26 flag from gb_add_cxx26() is used exclusively.
+# C++26 is required. GCC 15 is the toolchain used for project validation, but
+# other compilers are not intentionally excluded.
 if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.30")
     set(CMAKE_CXX_STANDARD 26)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
 endif()
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Require the GNU toolchain; other compilers are intentionally unsupported.
-if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU")
-    message(FATAL_ERROR "Only GCC is supported for C builds; detected ${CMAKE_C_COMPILER_ID}.")
-endif()
-if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    message(FATAL_ERROR "Only GCC is supported for C++ builds; detected ${CMAKE_CXX_COMPILER_ID}.")
-endif()
-if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
-    message(FATAL_ERROR
-        "C++26 is required but GCC ${CMAKE_CXX_COMPILER_VERSION} is too old. "
-        "Use GCC 15 or newer (e.g. -DCMAKE_CXX_COMPILER=g++-15).")
-endif()
-
-# Helper to add C++26 flag to a target (CMake 3.28 doesn't know CXX26 dialect).
+# Helper for CMake versions that do not know the CXX26 dialect.
 function(gb_add_cxx26 target)
-    target_compile_options(${target} PRIVATE -std=c++26)
+    if(CMAKE_VERSION VERSION_LESS "3.30")
+        if(MSVC)
+            target_compile_options(${target} PRIVATE /std:c++latest)
+        else()
+            target_compile_options(${target} PRIVATE -std=c++26)
+        endif()
+    endif()
 endfunction()
 
 option(GB_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
@@ -78,7 +69,10 @@ elseif(GB_ENABLE_LTO AND GB_ENABLE_SANITIZERS)
     message(STATUS "IPO/LTO disabled because sanitizers are enabled")
 endif()
 
-if(GB_ENABLE_LINKER_OPTIMIZATIONS OR GB_ENABLE_NATIVE_OPTIMIZATIONS)
+set(GB_GC_SECTIONS_ENABLED OFF)
+set(GB_NATIVE_OPTIMIZATIONS_ENABLED OFF)
+if((GB_ENABLE_LINKER_OPTIMIZATIONS OR GB_ENABLE_NATIVE_OPTIMIZATIONS)
+        AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # Function/data sections enable linker GC; apply to Release-like configs.
     if(GB_ENABLE_LINKER_OPTIMIZATIONS)
         add_compile_options(
@@ -86,6 +80,7 @@ if(GB_ENABLE_LINKER_OPTIMIZATIONS OR GB_ENABLE_NATIVE_OPTIMIZATIONS)
             $<$<NOT:$<CONFIG:Debug>>:-fdata-sections>
         )
         add_link_options($<$<NOT:$<CONFIG:Debug>>:-Wl,--gc-sections>)
+        set(GB_GC_SECTIONS_ENABLED ON)
         # ICF support varies (gold/lld; bfd ld usually unsupported). Probe by linking.
         file(WRITE "${CMAKE_BINARY_DIR}/_gb_icf_probe.cpp" "int main(){return 0;}\n")
         execute_process(
@@ -106,15 +101,19 @@ if(GB_ENABLE_LINKER_OPTIMIZATIONS OR GB_ENABLE_NATIVE_OPTIMIZATIONS)
     if(GB_ENABLE_NATIVE_OPTIMIZATIONS)
         message(STATUS "Enabling non-portable native CPU optimizations (-march=native -mtune=native)")
         add_compile_options($<$<CONFIG:Release>:-march=native> $<$<CONFIG:Release>:-mtune=native>)
+        set(GB_NATIVE_OPTIMIZATIONS_ENABLED ON)
     endif()
 else()
     set(GB_ICF_ENABLED FALSE)
+    if(GB_ENABLE_LINKER_OPTIMIZATIONS OR GB_ENABLE_NATIVE_OPTIMIZATIONS)
+        message(STATUS "GNU-style linker/native optimizations are unavailable for this compiler; skipping them")
+    endif()
 endif()
 
 message(STATUS "GB optimization profile (Release-like configs, when supported): "
         "O3/NDEBUG, IPO/LTO=${GB_LTO_ENABLED}, "
-        "gc-sections=${GB_ENABLE_LINKER_OPTIMIZATIONS}, ICF=${GB_ICF_ENABLED}, "
-        "native=${GB_ENABLE_NATIVE_OPTIMIZATIONS}, fast-linker-pref=${GB_PREFER_FAST_LINKER}")
+        "gc-sections=${GB_GC_SECTIONS_ENABLED}, ICF=${GB_ICF_ENABLED}, "
+        "native=${GB_NATIVE_OPTIMIZATIONS_ENABLED}, fast-linker-pref=${GB_PREFER_FAST_LINKER}")
 
 # clang-tidy
 if(GB_ENABLE_CLANG_TIDY)

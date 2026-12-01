@@ -18,7 +18,7 @@ class memory_bus_t;
 // object tiles from either VRAM bank, resolves object-vs-object priority by
 // OAM index or X coordinate (OPRI) and looks colours up in CGB palette RAM.
 // In DMG compatibility mode it renders like a DMG whose four shades index
-// CGB palettes 0 (BG) and 0/1 (objects). See docs/cgb.md.
+// CGB palettes 0 (BG) and 0/1 (objects).
 //
 // The PPU advances one dot (one 4.194304 MHz T-cycle) per tick() and renders
 // with a hardware-style pipeline: an OAM scan selects up to ten objects
@@ -30,8 +30,6 @@ class memory_bus_t;
 // which the hardware uses it, so mid-scanline register writes have their
 // observable effect.
 //
-// See docs/ppu.md for the timing model, the hardware references and the list
-// of behaviours that are not (or not yet) verified.
 class ppu_t {
   public:
     using u8 = std::uint8_t;
@@ -126,7 +124,7 @@ class ppu_t {
         frame_ready_ = false;
     }
     // Number of dots of the current scanline that have elapsed (0 in the dot
-    // in which LY changed). This is the "line dot" used in docs/ppu.md.
+    // in which LY changed).
     [[nodiscard]] unsigned dot() const noexcept {
         return dot_;
     }
@@ -165,7 +163,7 @@ class ppu_t {
     // Line dot from which STAT reports mode 3.
     static constexpr unsigned mode3_start = 84;
     // The pixel pipeline runs `pipeline_lag` dots behind the schedule that
-    // CPU reads and interrupts observe (see docs/ppu.md, "CPU access phase").
+    // CPU reads and interrupts observe.
     // Mode 0 as seen by STAT therefore starts `pipeline_lag` dots before the
     // pipeline emits its last pixel; the end is found by running the pipeline
     // ahead on a copy of its state.
@@ -200,7 +198,7 @@ class ppu_t {
     // SCY are used by the pipeline from the next dot (palettes and LCDC with
     // a one-dot access-conflict value, see apply_register_write), WX and WY
     // two dots later. Each value is the only one for which the Mealybug
-    // Tearoom, dmg-acid2 and Mooneye PPU tests all pass (docs/ppu.md).
+    // Tearoom, dmg-acid2 and Mooneye PPU tests all pass.
     static constexpr unsigned latency_lcdc = 0;
     static constexpr unsigned latency_palette = 0;
     static constexpr unsigned latency_scx = 0;
@@ -209,7 +207,7 @@ class ppu_t {
     // CGB write latencies, same convention. LCDC, SCX and SCY reach the CGB
     // pipeline two dots later than the DMG's; palettes do not. Each value is
     // the only one in 0-3 for which the Mealybug Tearoom tests match the CPU
-    // CGB D references (docs/cgb.md). WX/WY writes in mode 3 are not covered
+    // CGB D references. WX/WY writes in mode 3 are not covered
     // by any CGB reference image; the DMG value is kept (unverified).
     static constexpr unsigned cgb_latency_lcdc = 2;
     static constexpr unsigned cgb_latency_palette = 0;

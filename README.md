@@ -1,160 +1,150 @@
 # Game Boy Emulator
 
-A Game Boy (DMG) and Game Boy Color (CGB) emulator written in C++26. It has a
-dot-accurate pixel-FIFO PPU, a desktop SDL3 frontend, headless ROM execution,
-save states, and a debugger. The default console model is selected from the
-cartridge header; use `--model` to override it.
+A C++26 emulator for the original Game Boy (DMG) and Game Boy Color (CGB),
+with a desktop SDL3 frontend and command-line tools for headless execution and
+hardware-behavior testing.
 
-## Features
+| Area | Highlights |
+| --- | --- |
+| Emulation | Cycle-aware SM83 CPU, pixel-FIFO PPU, timers, interrupts, DMA, audio, and cartridge banking |
+| Color hardware | CGB memory banking, palettes, double speed, VRAM DMA, and DMG compatibility mode |
+| Desktop tools | SDL3 menus, save states, screenshots, debugger, and VRAM viewer |
+| Validation | CTest unit tests and optional Mooneye, Blargg, dmg-acid2, cgb-acid2, and Mealybug ROM suites |
 
-- DMG and CGB hardware models, cartridge banking, battery-backed saves, and
-  optional boot ROM execution.
-- Pixel-FIFO PPU, CGB palettes and memory banking, DMA, timers, interrupts,
-  audio, and save-state support.
-- Desktop frontend with keyboard/mouse menus, screenshots, debugger, and VRAM
-  viewer.
-- Headless execution and ROM test tools for repeatable hardware-behavior checks.
+## Get started
 
-See [CGB notes](docs/cgb.md), [PPU notes](docs/ppu.md),
-[debugger guide](docs/debugger.md), and the [hardware audit](docs/master-audit.md)
-for implementation details and known limitations.
-
-## Requirements
+### Requirements
 
 - CMake 3.20 or newer.
-- GCC 15 or newer for C++ (the only supported C++ compiler), and the GNU C
-  compiler for SDL3's C sources. Clang and other compiler toolchains are
-  intentionally unsupported; CMake rejects them.
-- Git and network access for the default SDL3 FetchContent build.
-- Python 3 for the test runner and optional test suites.
+- A C++26-capable C and C++ compiler. GCC 15 is the toolchain used for
+  project validation; other compilers are welcome but may need adjustments.
+- Git and network access to fetch SDL3, unless using an installed SDL3 package.
+- Python 3 for the test runner; network access to fetch optional ROM test assets.
 
-The project requires C++26. Build support is intentionally limited to GCC so
-that the project can be tested against one compiler toolchain. This is not a
-claim that other compilers cannot compile the code.
+The default configuration fetches a pinned SDL3 revision through CMake
+FetchContent. CMake can instead use an installed SDL3 package with
+`GB_USE_SYSTEM_SDL=ON`.
 
-## Build
+### Build
 
-Configure and build a Release executable:
+From the repository root:
 
 ```bash
 cmake -S . -B build \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_C_COMPILER=gcc \
-  -DCMAKE_CXX_COMPILER=g++-15 \
   -DGB_ENABLE_CLANG_TIDY=OFF
 cmake --build build --parallel
 ```
 
-For a Debug build, use `-DCMAKE_BUILD_TYPE=Debug`. CMake downloads and builds
-the pinned SDL3 dependency by default. To use an installed SDL3 package instead,
-configure with `-DGB_USE_SYSTEM_SDL=ON`.
+To select a specific compiler, pass `-DCMAKE_C_COMPILER=...` and
+`-DCMAKE_CXX_COMPILER=...` during the first configure.
 
-The default Release profile enables standard CMake optimizations, IPO/LTO and
-linker section garbage collection where supported. Native CPU-specific
-optimizations are off by default to keep binaries portable. See
-[Release build details](docs/build-release.md) for available options.
+For a development build, use `-DCMAKE_BUILD_TYPE=Debug`. Release builds enable
+supported optimizations, including LTO when available. CPU-specific native
+optimizations are off by default; enable them for a local machine with
+`-DGB_ENABLE_NATIVE_OPTIMIZATIONS=ON` (the resulting binary may not run on
+other CPUs).
 
-## Run
+### Launch
 
 ```bash
-build/gb_emulator                         # open the window, then use File > Open ROM
-build/gb_emulator game.gb                 # load and run a cartridge
-build/gb_emulator game.gb --model dmg     # force DMG mode
-build/gb_emulator game.gb --model cgb     # force CGB mode
-build/gb_emulator game.gb --boot boot.bin # start through a boot ROM
-build/gb_emulator --help                  # list command-line options
+build/gb_emulator                   # Open the desktop frontend
+build/gb_emulator game.gb           # Load a ROM
+build/gb_emulator game.gb --model dmg
+build/gb_emulator game.gb --model cgb
+build/gb_emulator --help            # Show command-line options
 ```
 
-Without a ROM argument the window opens to the menu. Press **Alt** or **F9** to
-show it; use the arrow keys, Enter, Esc, or the mouse. ROM files can also be
-dropped onto the window. The menus provide pause/reset, speed selection, model
-selection, save states, screenshots, the debugger, and the VRAM viewer.
+The automatic model is selected from the cartridge header. The desktop
+frontend can also open a ROM with **Ctrl+O**, from the menu (**Alt** or **F9**),
+or by dropping a file onto the window.
 
-Controls: arrows for the D-pad, **Z** for A, **X** for B, **Enter** for Start,
-and **Backspace** for Select. **Ctrl+O** opens a ROM, **F2/F4** save/load the
-current state slot, **P** pauses, **Tab** fast-forwards, and **F1** or `` ` ``
-opens the debugger. **Esc** closes a panel or quits.
+### Controls
 
-Battery-backed RAM is saved beside the cartridge as `<rom>.sav` by default;
-override the path with `--save PATH`. The UI supports DMG boot ROMs of 256
-bytes and CGB boot ROMs of 2304 bytes. Save states (`<rom>.ss1` through
-`.ss4`) include the machine state but not the cartridge ROM and are intended
-for the same ROM and emulator build.
+| Input | Action |
+| --- | --- |
+| Arrow keys | D-pad |
+| `Z` / `X` | A / B |
+| `Enter` / `Backspace` | Start / Select |
+| `P` / `Tab` | Pause or resume / change emulation speed |
+| `F2` / `F4` | Save / load the selected state slot |
+| `F1` or `` ` `` | Toggle the debugger |
+| `Esc` | Close the current view or quit |
+
+The menus also provide reset, model and speed selection, state slots, audio
+controls, screenshots, the debugger, and the VRAM viewer. The debugger can
+step one instruction with **F10**, continue with **F5**, pause with **F6**,
+and reset with **F12**. Use **B** to toggle a breakpoint at the current
+program counter, **Shift+B** to enter a breakpoint address, **G** to navigate
+the memory viewer, and **Esc** to close the panel.
+
+## Command-line execution
+
+The emulator supports bounded frame or cycle runs, headless serial-test
+execution, optional boot ROMs, and memory dumps:
+
+```bash
+build/gb_emulator game.gb --frames 60
+build/gb_emulator game.gb --cycles 100000
+build/gb_emulator game.gb --headless 1000000 --mooneye
+build/gb_emulator game.gb --boot boot.bin --model cgb
+```
+
+Use `build/gb_emulator --help` for all options, including battery-save paths
+and serial pass/fail markers. In the desktop frontend, battery-backed saves
+default to a `.sav` file beside the ROM. Four quick-save slots are available;
+save states are intended for the same ROM and emulator build, not as a stable
+cross-version format.
 
 ## Tests
 
-No Game Boy ROMs are stored in this repository. This keeps the GitHub checkout
-small; test ROMs and their references are downloaded into the ignored
-`test-roms/` directory when needed.
-
-Fetch the pinned external ROM suites first, then build and run the complete
-available test set:
+The default test run builds the project, runs CTest, and executes the
+available ROM suites:
 
 ```bash
 tools/fetch_test_assets.sh
-python3 run_tests.py
+python3 run_tests.py --build-dir build
 ```
 
-The C++ tests are grouped into core, memory/cartridge, video, audio, and UI
-source files; CTest still runs each module independently.
+Test ROMs are fetched at pinned revisions into the ignored `test-roms/`
+directory; they are not included in this repository. Fetching requires network
+access. The asset script also builds three Mealybug ROMs with RGBDS 0.5.2 when
+its pinned Linux x86_64 binary is available. If assets cannot be fetched or
+built on a platform, unavailable tests are reported as `MISSING`, not silently
+omitted.
 
-The fetch step requires network access. The script pins upstream revisions and
-builds three Mealybug Tearoom HDMA/MBC3 RTC test ROMs with RGBDS 0.5.2 on Linux
-x86_64. Other platforms can still run the tests whose assets are available;
-missing assets are reported rather than silently skipped.
-
-Useful test-runner options:
-
-```bash
-python3 run_tests.py --help
-python3 run_tests.py --only unit
-python3 run_tests.py --only python
-python3 run_tests.py --only rom --filter cgb-
-python3 run_tests.py --no-build
-```
-
-The runner reports PASS, FAIL, MISSING, EXPECTED (tests known to fail on the
-emulated hardware model), KNOWN (documented emulator limitations), NO-REF
-(without an applicable hardware reference), and XPASS (an expected failure
-that passed). FAIL and MISSING results make the run exit non-zero. A JSON
-report is written to `test-results/all/report.json`.
-
-The PPU test suite uses exact framebuffer comparisons:
-
-```bash
-cmake --build build --target ppu_test_suite
-# Or run it directly:
-python3 tools/ppu_test_suite.py --help
-```
-
-Its results and image artifacts are written beneath the ignored
-`test-results/ppu/` directory. The image comparator can compare arbitrary
-images; Pillow is needed for image comparison.
-
-The C++ tests are registered with CTest and can also be run directly:
+Useful focused commands:
 
 ```bash
 ctest --test-dir build --output-on-failure
+python3 run_tests.py --help
+python3 run_tests.py --build-dir build --only unit
+python3 run_tests.py --build-dir build --only rom --filter cgb-
 ```
 
-## Known limitations
+The ROM runner classifies results as `PASS`, `FAIL`, `MISSING`, `EXPECTED`,
+`KNOWN`, `NO-REF`, or `XPASS`. A JSON summary is written to
+`test-results/all/report.json`. To run the framebuffer suite directly, use
+`python3 tools/ppu_test_suite.py --help`; its image comparator is
+`tools/imgcompare.py` (Pillow is required for image comparison).
 
-- The CGB boot ROM is not emulated by default; see [CGB notes](docs/cgb.md).
-- Known PPU behavior gaps and unverified cases are listed in
-  [PPU notes](docs/ppu.md).
+## Scope and known limitations
+
+This project emphasizes hardware behavior and regression testing; its test
+suite is not a guarantee of compatibility with every commercial game.
+
+- The boot ROM is not emulated by default. A compatible boot ROM can be
+  supplied with `--boot`.
 - Three CGB double-speed STAT reads in Mealybug `hdma_timing-C` differ from
-  hardware by about one dot; see `AUD-HW-015` in the
-  [hardware audit](docs/master-audit.md).
+  hardware by about one dot.
+- No game-level smoke-test suite is currently included.
 - The OAM corruption test `7-timing_effect` cannot reach its own verdict on
-  accurate hardware; the project checks its output against the SameBoy
-  reference in `tests/reference/`.
+  accurate hardware; its output is checked against a SameBoy reference.
 
-## Dependency
+## Dependencies and licensing
 
-The desktop frontend uses SDL3, pinned in CMake to commit
-`87f0e4a25fc5a4146cde74f6f6d934df36eba080`. No test ROMs are included; use
-`tools/fetch_test_assets.sh` to fetch the external validation assets.
+The desktop frontend uses SDL3, pinned in CMake. Test assets remain separate
+from the application and are downloaded only when requested.
 
-## License
-
-MIT (or appropriate license)
+There is currently no `LICENSE` file in this repository. Contact the project
+maintainer before redistributing or reusing the code.

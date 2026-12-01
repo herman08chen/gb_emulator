@@ -120,7 +120,7 @@ KNOWN_UNSUPPORTED = {
         "needs the serial clock phase left by the boot ROM; boot ROM is not emulated (pre-existing, not PPU)",
     "cgb-mealybug-extra:hdma_timing-C.gb":
         "double-speed STAT timing around HBlank not emulated exactly: 3 of 48 results differ "
-        "(STAT reads 24, 27, 35; HDMA start/stop and durations match) - docs/master-audit.md AUD-HW-015",
+        "(STAT reads 24, 27, 35; HDMA start/stop and durations match)",
 }
 
 
@@ -481,7 +481,7 @@ def build_tests(groups: set[str] | None) -> list[dict]:
 
 
 # Mooneye acceptance tests (all-model) that fail on the emulated CGB for
-# reasons recorded here. Filled in from actual results; see docs/cgb.md.
+# reasons recorded here. Filled in from actual test results.
 CGB_KNOWN: dict[str, str] = {}
 
 

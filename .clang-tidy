@@ -2,8 +2,7 @@
 # Every cppcoreguidelines-* check is enabled, including avoid-magic-numbers
 # (ES.45): hardware addresses and bit masks use the names in
 # implementation/hardware.h. readability-magic-numbers is an alias of the same
-# check and stays off so each literal is reported once. See
-# docs/clang-tidy-cppcoreguidelines-report.md for the history.
+# check and stays off so each literal is reported once.
 # The non-cppcoreguidelines suppressions below are unrelated style tuning.
 Checks: >-
   -*,
@@ -42,4 +41,3 @@ CheckOptions:
     value: false
   - key: modernize-loop-convert.MinConfidence
     value: reasonable
-
