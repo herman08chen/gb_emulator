@@ -151,8 +151,6 @@ suite is not a guarantee of compatibility with every commercial game.
   (`implementation/boot_timing.h`). Only the boot ROM's scratch RAM and the
   boot animation's last picture differ. The DMG0, MGB and SGB boot states are
   available only with their boot ROMs.
-- Three CGB double-speed STAT reads in Mealybug `hdma_timing-C` differ from
-  hardware by about one dot.
 - No game-level smoke-test suite is currently included.
 - The OAM corruption test `7-timing_effect` cannot reach its own verdict on
   accurate hardware; its output is checked against a SameBoy reference.

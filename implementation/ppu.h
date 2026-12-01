@@ -154,6 +154,12 @@ class ppu_t {
     // STAT reports mode 2 from this line dot (it reads mode 0 right after LY
     // changes), while the OAM scan owns the OAM bus from line dot 0.
     static constexpr unsigned stat_mode2_start = 4;
+    // CGB double speed (Mealybug hdma_timing-C, which real CGBs pass): STAT
+    // reports mode 2 from line dot 2, and keeps reporting mode 3 for one dot
+    // after mode3_end_ (SameBoy GB_display_run only clears the STAT mode
+    // bits before its one-dot state-22 sleep at normal speed).
+    static constexpr unsigned double_speed_stat_mode2_start = 2;
+    static constexpr unsigned double_speed_mode0_delay = 1;
     // The OAM scan reads one OAM entry every two dots, 40 entries in 80 dots.
     static constexpr unsigned oam_scan_end = 80;
     static constexpr unsigned oam_scan_first_entry_dot = 3;

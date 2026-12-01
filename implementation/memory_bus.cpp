@@ -1187,7 +1187,7 @@ void memory_bus_t::write_hdma5(const u8 value) noexcept {
 
 void memory_bus_t::ppu_hblank_started() noexcept {
     if (hdma_active_ && hdma_hblank_mode_ && hdma_stall_ == 0) {
-        hdma_request_delay_ = hdma_hblank_request_dots;
+        hdma_request_delay_ = double_speed_ ? hdma_hblank_request_dots_double_speed : hdma_hblank_request_dots;
     }
 }
 

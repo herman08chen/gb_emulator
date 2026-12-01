@@ -1118,15 +1118,20 @@ ppu_t::u8 ppu_t::stat_mode() const noexcept {
         // during the first dots of line 144).
         return (ly_ == first_vblank_line && dot_ < stat_mode2_start) ? 0 : 1;
     }
+    const bool double_speed = bus().double_speed();
     if (dot_ >= (startup_line_ ? startup_mode3_start : mode3_start)) {
-        return dot_ < mode3_end_ ? 3 : 0;
+        if (mode3_end_ == no_mode3_end) {
+            return 3;
+        }
+        return dot_ < mode3_end_ + (double_speed ? double_speed_mode0_delay : 0u) ? 3 : 0;
     }
+    const unsigned mode2_from = double_speed ? double_speed_stat_mode2_start : stat_mode2_start;
     // No OAM scan is reported on the LCD start-up line. On line 0 the CGB
     // goes from mode 1 straight to mode 2; the DMG shows mode 0 in between.
-    if (cgb_hw_ && ly_ == 0 && !startup_line_ && !startup_frame_ && dot_ < stat_mode2_start) {
+    if (cgb_hw_ && ly_ == 0 && !startup_line_ && !startup_frame_ && dot_ < mode2_from) {
         return 1;
     }
-    return (!startup_line_ && dot_ >= stat_mode2_start) ? 2 : 0;
+    return (!startup_line_ && dot_ >= mode2_from) ? 2 : 0;
 }
 
 // The mode that drives the mode 0/1/2 STAT interrupt sources (4: none).

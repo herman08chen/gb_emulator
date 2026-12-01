@@ -331,8 +331,11 @@ class memory_bus_t {
         }
     }
     // Dots between STAT reporting mode 0 and an HBlank DMA block being
-    // requested from the CPU (SameBoy display state 33).
+    // requested from the CPU (SameBoy display state 33). In double speed
+    // STAT reports mode 0 one dot later while the request keeps its dot, so
+    // the gap is one dot shorter (SameBoy; Mealybug hdma_timing-C).
     static constexpr unsigned hdma_hblank_request_dots = 2;
+    static constexpr unsigned hdma_hblank_request_dots_double_speed = 1;
 
   private:
     // Bit 15 of a palette RAM colour is unused (Pan Docs, "LCD Color

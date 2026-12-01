@@ -120,9 +120,6 @@ KNOWN_UNSUPPORTED = {
     "mooneye:acceptance/boot_regs-mgb.gb": "MGB model",
     "mooneye:acceptance/boot_regs-sgb.gb": "SGB model",
     "mooneye:acceptance/boot_regs-sgb2.gb": "SGB2 model",
-    "cgb-mealybug-extra:hdma_timing-C.gb":
-        "double-speed STAT timing around HBlank not emulated exactly: 3 of 48 results differ "
-        "(STAT reads 24, 27, 35; HDMA start/stop and durations match)",
 }
 
 
@@ -293,7 +290,7 @@ MEALYBUG_BUILT = EXTERNAL / "mealybug-built"
 # On these, only the listed result indexes may differ from the hardware; any
 # other difference is a FAIL. The test is KNOWN while the listed ones differ.
 MEALYBUG_PARTIAL = {
-    ("cgb", "hdma_timing-C"): {"address": 0xC000, "count": 48, "known_mismatch": (24, 27, 35)},
+    ("cgb", "hdma_timing-C"): {"address": 0xC000, "count": 48, "known_mismatch": ()},
 }
 
 
