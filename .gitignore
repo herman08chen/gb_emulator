@@ -111,15 +111,9 @@ lcov.info
 screenshot*.png
 
 # ------------------------------------------------------------------------------
-# Test ROMs
-# test-roms/mooneye/ (prebuilt Mooneye Test Suite ROMs) is tracked because the
-# ROM suites use it directly. Everything else under test-roms/ is local:
-# test-roms/external/ is downloaded by tools/fetch_test_assets.sh (pinned
-# revisions) and can always be re-fetched.
+# Test ROMs and references are fetched locally by tools/fetch_test_assets.sh.
 # ------------------------------------------------------------------------------
-test-roms/*
-!test-roms/mooneye/
-test-roms/mooneye/**/*.sym
+test-roms/
 
 # Save files / runtime artifacts that may appear during local testing
 *.sav
