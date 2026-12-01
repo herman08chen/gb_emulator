@@ -8,6 +8,8 @@
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <print>
 #include <stdexcept>
@@ -17,26 +19,33 @@
 #include <vector>
 
 namespace {
+// Headless run budgets in T-cycles: about two minutes of emulated time for
+// the full cpu_instrs suite, about five seconds for other test ROMs.
+constexpr std::uint64_t cpu_instrs_budget = 500'000'000;
+constexpr std::uint64_t default_budget = 20'000'000;
+
 std::uint64_t default_headless_budget(const std::filesystem::path& rom) {
     const auto path = rom.generic_string();
     if (path.contains("cpu_instrs")) {
-        return 500'000'000;
+        return cpu_instrs_budget;
     }
     if (path.contains("mem_timing") || path.contains("instr_timing") || path.contains("interrupt_time") || path.contains("halt_bug")) {
-        return 20'000'000;
+        return default_budget;
     }
-    return 20'000'000;
+    return default_budget;
 }
 
 std::uint32_t parse_u32(std::string_view value) {
-    int base = 10;
+    constexpr int decimal = 10;
+    constexpr int hexadecimal = 16;
+    int base = decimal;
     if (value.starts_with("0x") || value.starts_with("0X")) {
-        base = 16;
+        base = hexadecimal;
         value.remove_prefix(2);
     }
     std::uint32_t parsed = 0;
     const auto* begin = value.data();
-    const auto* end = value.data() + value.size();
+    const auto* end = std::to_address(value.end());
     const auto [ptr, ec] = std::from_chars(begin, end, parsed, base);
     if (ec != std::errc{} || ptr != end) {
         throw std::invalid_argument("invalid integer value: " + std::string(value));
@@ -51,19 +60,23 @@ std::pair<std::uint16_t, std::uint16_t> parse_memory_dump_spec(std::string_view 
     }
     const auto start = parse_u32(spec.substr(0, sep));
     const auto length = parse_u32(spec.substr(sep + 1));
-    if (start > 0xFFFFu || length > 0x10000u || start + length > 0x10000u) {
+    // The range must lie inside the 64 KiB address space.
+    constexpr std::uint32_t max_address = std::numeric_limits<std::uint16_t>::max();
+    constexpr std::uint32_t address_space_size = max_address + 1u;
+    if (start > max_address || length > address_space_size || start + length > address_space_size) {
         throw std::invalid_argument("memory dump range out of bounds");
     }
     return {static_cast<std::uint16_t>(start), static_cast<std::uint16_t>(length)};
 }
 
 void print_memory_dump(gb::emulator_t& emulator, std::uint16_t start, std::uint16_t length) {
+    constexpr unsigned bytes_per_line = 16;
     std::print("GB_MEMORY_DUMP {:04X} {:04X}\n", start, length);
     for (std::uint16_t i = 0; i < length; ++i) {
         const auto addr = static_cast<std::uint16_t>(start + i);
         const auto value = emulator.bus().read(addr);
         std::print("{:02X}", value);
-        if ((i & 0x0Fu) == 0x0Fu || i + 1 == length) {
+        if (i % bytes_per_line == bytes_per_line - 1u || i + 1 == length) {
             std::print("\n");
         }
     }
@@ -72,7 +85,11 @@ void print_memory_dump(gb::emulator_t& emulator, std::uint16_t start, std::uint1
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) {
+    // The one place argv is treated as a raw pointer array; everything below
+    // uses the bounds-checked view.
+    const std::vector<std::string_view> args(
+        argv, argv + argc); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+    if (args.size() < 2) {
         // No ROM: open the window and let the user pick one.
         try {
             gb::emulator_t emulator;
@@ -84,9 +101,9 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h") {
+    if (args.at(1) == "--help" || args.at(1) == "-h") {
         std::println("usage: gb_emulator [rom.gb] [--save path] [--boot path] [--cycles N | --frames N | --headless N] [--mooneye]");
-        std::println("  (no arguments)      open the window without a ROM; use the toolbar to load one");
+        std::println("  (no arguments)      open the window without a ROM; use the menu (Alt or F9) to load one");
         std::println("  --save PATH         battery save file (window default: the ROM path with .sav)");
         std::println("  --headless N       run without a window and stop after N T-cycles");
         std::println("  --pass TEXT         serial text that marks a passing test");
@@ -94,14 +111,14 @@ int main(int argc, char** argv) {
         std::println("  --mooneye           detect the Mooneye register signature at LD B,B");
         std::println("  --dump-memory S:L   print memory range [S,S+L) as hex on exit (e.g. 0xA000:256)");
         std::println("  --model M           console: auto (default: CGB for CGB-flagged ROMs), dmg or cgb");
-        return argc < 2 ? 2 : 0;
+        return 0;
     }
     try {
         gb::emulator_t emulator;
         // The console model must be known before the ROM is loaded (reset).
-        for (int i = 2; i + 1 < argc; ++i) {
-            if (std::string_view(argv[i]) == "--model") {
-                const std::string_view model = argv[i + 1];
+        for (std::size_t i = 2; i + 1 < args.size(); ++i) {
+            if (args.at(i) == "--model") {
+                const std::string_view model = args.at(i + 1);
                 if (model == "dmg") {
                     emulator.set_model_preference(gb::emulator_t::model_preference::dmg);
                 } else if (model == "cgb") {
@@ -111,7 +128,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        emulator.load_rom(argv[1]);
+        emulator.load_rom(args.at(1));
         std::filesystem::path save_path;
         bool use_boot_rom = false;
         bool headless = false;
@@ -122,11 +139,11 @@ int main(int argc, char** argv) {
         std::string fail_marker{"Failed"};
         std::optional<std::pair<std::uint16_t, std::uint16_t>> memory_dump;
         int execution_status = 0;
-        int option = 2;
+        std::size_t option = 2;
         std::uint64_t count = 1;
         bool frames = true;
-        while (option < argc) {
-            const std::string_view name = argv[option++];
+        while (option < args.size()) {
+            const std::string_view name = args.at(option++);
             if (name == "--mooneye") {
                 mooneye_protocol = true;
                 continue;
@@ -137,10 +154,10 @@ int main(int argc, char** argv) {
             }
             if (name == "--save" || name == "--boot" || name == "--cycles" || name == "--frames" ||
                 name == "--headless" || name == "--pass" || name == "--fail" || name == "--dump-memory") {
-                if (option >= argc) {
+                if (option >= args.size()) {
                     throw std::invalid_argument(std::string(name) + " requires a value");
                 }
-                const std::string value = argv[option++];
+                const std::string value{args.at(option++)};
                 if (name == "--save") {
                     save_path = value;
                 } else if (name == "--boot") {
@@ -194,7 +211,7 @@ int main(int argc, char** argv) {
                 execution_status = 3;
             }
         } else if (!explicit_execution) {
-            const auto fallback_cycles = default_headless_budget(argv[1]);
+            const auto fallback_cycles = default_headless_budget(args.at(1));
             const bool has_display = std::getenv("DISPLAY") != nullptr ||
                                      std::getenv("WAYLAND_DISPLAY") != nullptr ||
                                      std::getenv("SDL_VIDEODRIVER") != nullptr;
@@ -214,7 +231,7 @@ int main(int argc, char** argv) {
             } else {
                 try {
                     const auto result = gb::run_sdl_frontend(
-                        emulator, gb::frontend_options_t{argv[1], save_path, use_boot_rom});
+                        emulator, gb::frontend_options_t{args.at(1), save_path, use_boot_rom});
                     if (!result.audio.audible()) {
                         // The frontend reported the failure details while it
                         // ran; this is the resulting state of the audio output.

@@ -2,8 +2,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(gb_emulator)
 
-# C++26 is required. GCC 15+ or Clang 18+ needed for full C++26 support
-# (std::print, std::span, std::string_view, etc.).
+# C++26 is required. GCC 15+ is the only supported compiler.
 # CMake 3.28 does not know the CXX26 dialect, so we pass the flag per-target.
 # CMake 3.30+ understands C++26 via CMAKE_CXX_STANDARD; for older versions
 # the per-target -std=c++26 flag from gb_add_cxx26() is used exclusively.
@@ -13,21 +12,17 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.30")
 endif()
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Verify the compiler supports C++26 by checking its version.
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
-    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
-        message(FATAL_ERROR
-            "C++26 is required but GCC ${CMAKE_CXX_COMPILER_VERSION} does not support -std=c++26. "
-            "Use g++-15+ (e.g. cmake -S . -B build -DCMAKE_CXX_COMPILER=g++-15).")
-    endif()
-elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 18)
-        message(FATAL_ERROR
-            "C++26 is required but Clang ${CMAKE_CXX_COMPILER_VERSION} does not support -std=c++26. "
-            "Use clang++-18+.")
-    endif()
-else()
-    message(WARNING "Unknown compiler ${CMAKE_CXX_COMPILER_ID}; assuming C++26 support may be incomplete.")
+# Require the GNU toolchain; other compilers are intentionally unsupported.
+if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    message(FATAL_ERROR "Only GCC is supported for C builds; detected ${CMAKE_C_COMPILER_ID}.")
+endif()
+if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    message(FATAL_ERROR "Only GCC is supported for C++ builds; detected ${CMAKE_CXX_COMPILER_ID}.")
+endif()
+if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
+    message(FATAL_ERROR
+        "C++26 is required but GCC ${CMAKE_CXX_COMPILER_VERSION} is too old. "
+        "Use GCC 15 or newer (e.g. -DCMAKE_CXX_COMPILER=g++-15).")
 endif()
 
 # Helper to add C++26 flag to a target (CMake 3.28 doesn't know CXX26 dialect).
@@ -45,14 +40,14 @@ option(GB_ENABLE_NATIVE_OPTIMIZATIONS "Enable -march=native/-mtune=native (non-p
 option(GB_PREFER_FAST_LINKER "Prefer lld/mold when available for faster/optimized linking" ON)
 
 # Sanitizers
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND GB_ENABLE_SANITIZERS)
+if(GB_ENABLE_SANITIZERS)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address,undefined)
 endif()
 
 # Optional fast linker (lld/mold) - does not affect optimization semantics.
 # Must be set before targets are linked; for single-config generators this is best-effort.
-if(GB_PREFER_FAST_LINKER AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT GB_ENABLE_SANITIZERS)
+if(GB_PREFER_FAST_LINKER AND NOT GB_ENABLE_SANITIZERS)
     foreach(_gb_ld mold lld)
         execute_process(COMMAND ${CMAKE_CXX_COMPILER} -fuse-ld=${_gb_ld} -Wl,--version
                 OUTPUT_QUIET ERROR_QUIET RESULT_VARIABLE _gb_ld_ok)
@@ -83,7 +78,7 @@ elseif(GB_ENABLE_LTO AND GB_ENABLE_SANITIZERS)
     message(STATUS "IPO/LTO disabled because sanitizers are enabled")
 endif()
 
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+if(GB_ENABLE_LINKER_OPTIMIZATIONS OR GB_ENABLE_NATIVE_OPTIMIZATIONS)
     # Function/data sections enable linker GC; apply to Release-like configs.
     if(GB_ENABLE_LINKER_OPTIMIZATIONS)
         add_compile_options(
@@ -217,111 +212,56 @@ if(BUILD_TESTING)
         add_test(NAME imgcompare_selftest
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_imgcompare.py)
     endif()
-    add_executable(gb_cpu_tests tests/cpu_tests.cpp)
-    target_link_libraries(gb_cpu_tests PRIVATE gb_core)
-    add_test(NAME gb_cpu_tests COMMAND gb_cpu_tests)
-    gb_add_cxx26(gb_cpu_tests)
+    function(gb_add_unit_test target)
+        add_executable(${target} ${ARGN})
+        target_link_libraries(${target} PRIVATE gb_core)
+        gb_add_cxx26(${target})
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+    endfunction()
 
-    add_executable(gb_memory_tests tests/memory_tests.cpp)
-    target_link_libraries(gb_memory_tests PRIVATE gb_core)
-    add_test(NAME gb_memory_tests COMMAND gb_memory_tests)
-    gb_add_cxx26(gb_memory_tests)
+    gb_add_unit_test(gb_core_tests tests/core_tests.cpp)
+    target_compile_definitions(gb_core_tests PRIVATE GB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME gb_cpu_tests COMMAND gb_core_tests cpu)
+    add_test(NAME gb_phase3_tests COMMAND gb_core_tests phase3)
+    add_test(NAME gb_emulator_tests COMMAND gb_core_tests emulator)
+    add_test(NAME gb_save_state_tests COMMAND gb_core_tests save_state)
 
-    add_executable(gb_phase3_tests tests/phase3_tests.cpp)
-    target_link_libraries(gb_phase3_tests PRIVATE gb_core)
-    add_test(NAME gb_phase3_tests COMMAND gb_phase3_tests)
-    gb_add_cxx26(gb_phase3_tests)
+    gb_add_unit_test(gb_memory_tests tests/memory_tests.cpp)
+    add_test(NAME gb_memory_tests COMMAND gb_memory_tests memory)
+    add_test(NAME gb_cartridge_edge_tests COMMAND gb_memory_tests cartridge)
 
-    add_executable(gb_ppu_tests tests/ppu_tests.cpp)
-    target_link_libraries(gb_ppu_tests PRIVATE gb_core)
-    add_test(NAME gb_ppu_tests COMMAND gb_ppu_tests)
-    gb_add_cxx26(gb_ppu_tests)
+    gb_add_unit_test(gb_video_tests tests/video_tests.cpp)
+    add_test(NAME gb_ppu_tests COMMAND gb_video_tests ppu)
+    add_test(NAME gb_cgb_tests COMMAND gb_video_tests cgb)
 
-    add_executable(gb_cgb_tests tests/cgb_tests.cpp)
-    target_link_libraries(gb_cgb_tests PRIVATE gb_core)
-    add_test(NAME gb_cgb_tests COMMAND gb_cgb_tests)
-    gb_add_cxx26(gb_cgb_tests)
+    gb_add_unit_test(gb_audio_tests tests/audio_tests.cpp)
+    target_link_libraries(gb_audio_tests PRIVATE SDL3::SDL3)
+    add_test(NAME gb_apu_tests COMMAND gb_audio_tests apu)
+    add_test(NAME gb_audio_tests COMMAND gb_audio_tests audio)
 
-    add_executable(gb_cartridge_edge_tests tests/cartridge_edge_tests.cpp)
-    target_link_libraries(gb_cartridge_edge_tests PRIVATE gb_core)
-    add_test(NAME gb_cartridge_edge_tests COMMAND gb_cartridge_edge_tests)
-    gb_add_cxx26(gb_cartridge_edge_tests)
-
-    add_executable(gb_memory_edge_tests tests/memory_edge_tests.cpp)
-    target_link_libraries(gb_memory_edge_tests PRIVATE gb_core)
-    add_test(NAME gb_memory_edge_tests COMMAND gb_memory_edge_tests)
-    gb_add_cxx26(gb_memory_edge_tests)
-
-    add_executable(gb_emulator_tests tests/emulator_tests.cpp)
-    target_link_libraries(gb_emulator_tests PRIVATE gb_core)
-    add_test(NAME gb_emulator_tests COMMAND gb_emulator_tests)
-    gb_add_cxx26(gb_emulator_tests)
-
-    add_executable(gb_apu_tests tests/apu_tests.cpp)
-    target_link_libraries(gb_apu_tests PRIVATE gb_core)
-    add_test(NAME gb_apu_tests COMMAND gb_apu_tests)
-    gb_add_cxx26(gb_apu_tests)
-
-    add_executable(gb_audio_tests tests/audio_tests.cpp)
-    target_link_libraries(gb_audio_tests PRIVATE gb_core SDL3::SDL3)
-    add_test(NAME gb_audio_tests COMMAND gb_audio_tests)
-    gb_add_cxx26(gb_audio_tests)
-
-    add_executable(gb_save_state_tests tests/save_state_tests.cpp)
-    target_link_libraries(gb_save_state_tests PRIVATE gb_core)
-    target_compile_definitions(gb_save_state_tests PRIVATE GB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-    add_test(NAME gb_save_state_tests COMMAND gb_save_state_tests)
-    gb_add_cxx26(gb_save_state_tests)
-
-    add_executable(gb_frontend_tests tests/frontend_tests.cpp frontend_sdl.cpp implementation/debugger_ui.cpp)
-    target_link_libraries(gb_frontend_tests PRIVATE gb_core SDL3::SDL3)
-    target_include_directories(gb_frontend_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_compile_definitions(gb_frontend_tests PRIVATE GB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-    add_test(NAME gb_frontend_tests COMMAND gb_frontend_tests)
-    gb_add_cxx26(gb_frontend_tests)
-
-    add_executable(gb_debugger_tests
-            tests/debugger_tests.cpp
+    gb_add_unit_test(gb_ui_tests
+            tests/ui_tests.cpp
+            frontend_sdl.cpp
             implementation/debugger_ui.cpp
     )
-    target_link_libraries(gb_debugger_tests PRIVATE gb_core)
-    add_test(NAME gb_debugger_tests COMMAND gb_debugger_tests)
-    gb_add_cxx26(gb_debugger_tests)
+    target_link_libraries(gb_ui_tests PRIVATE SDL3::SDL3)
+    target_include_directories(gb_ui_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(gb_ui_tests PRIVATE GB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME gb_debugger_tests COMMAND gb_ui_tests debugger)
+    add_test(NAME gb_frontend_tests COMMAND gb_ui_tests frontend)
 endif()
 
 # Compiler warnings
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    set(GB_WARNING_FLAGS
-            -Wall
-            -Wextra
-            -Wpedantic
-            -Wconversion
-            -Wsign-conversion
-            -Wshadow
-    )
+set(GB_WARNING_FLAGS
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Wconversion
+        -Wsign-conversion
+        -Wshadow
+)
 
-    if(GB_ENABLE_STRICT_WARNINGS)
-        target_compile_options(gb_core PRIVATE ${GB_WARNING_FLAGS})
-        target_compile_options(gb_emulator PRIVATE ${GB_WARNING_FLAGS})
-    endif()
-
-    if(BUILD_TESTING)
-        foreach(test_target
-                gb_cpu_tests
-                gb_memory_tests
-                gb_phase3_tests
-                gb_ppu_tests
-                gb_cgb_tests
-                gb_apu_tests
-                gb_cartridge_edge_tests
-                gb_memory_edge_tests
-                gb_emulator_tests
-                gb_audio_tests
-                gb_debugger_tests
-        )
-            target_compile_options(${test_target} PRIVATE
-                    -Wall -Wextra -Wpedantic -UNDEBUG
-            )
-        endforeach()
-    endif()
+if(GB_ENABLE_STRICT_WARNINGS)
+    target_compile_options(gb_core PRIVATE ${GB_WARNING_FLAGS})
+    target_compile_options(gb_emulator PRIVATE ${GB_WARNING_FLAGS})
 endif()

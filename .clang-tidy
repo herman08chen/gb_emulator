@@ -1,11 +1,10 @@
 # C++ Core Guidelines-aligned checks, tuned for emulator hardware code.
-# Intentional exceptions (documented in docs/cpp-core-guidelines-compliance.md):
-# - magic numbers: hardware register addresses/bit masks are domain constants.
-# - narrowing/implicit conversions: pervasive fixed-width register arithmetic;
-#   changes require careful proof to avoid altering emulation behavior.
-# - pro-bounds-constant-array-index / pointer arithmetic: bounded by hardware
-#   address spaces and fixed arrays; reviewed case-by-case.
-# - macro-usage: limited; checked where present.
+# Every cppcoreguidelines-* check is enabled, including avoid-magic-numbers
+# (ES.45): hardware addresses and bit masks use the names in
+# implementation/hardware.h. readability-magic-numbers is an alias of the same
+# check and stays off so each literal is reported once. See
+# docs/clang-tidy-cppcoreguidelines-report.md for the history.
+# The non-cppcoreguidelines suppressions below are unrelated style tuning.
 Checks: >-
   -*,
   bugprone-*,
@@ -13,20 +12,9 @@ Checks: >-
   readability-*,
   modernize-*,
   cppcoreguidelines-*,
-  -cppcoreguidelines-avoid-magic-numbers,
   -readability-magic-numbers,
-  -cppcoreguidelines-narrowing-conversions,
   -bugprone-narrowing-conversions,
-  -cppcoreguidelines-avoid-c-arrays,
   -modernize-avoid-c-arrays,
-  -cppcoreguidelines-pro-bounds-constant-array-index,
-  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
-  -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
-  -cppcoreguidelines-pro-type-reinterpret-cast,
-  -cppcoreguidelines-pro-type-const-cast,
-  -cppcoreguidelines-pro-type-union-access,
-  -cppcoreguidelines-avoid-non-const-global-variables,
-  -cppcoreguidelines-macro-usage,
   -modernize-use-trailing-return-type,
   -readability-identifier-length,
   -readability-function-cognitive-complexity,
@@ -40,11 +28,12 @@ Checks: >-
   -bugprone-branch-clone,
   -performance-enum-size,
   -modernize-use-designated-initializers,
-  -cppcoreguidelines-init-variables,
   -readability-redundant-member-init,
   -modernize-pass-by-value
 WarningsAsErrors: ''
-HeaderFilterRegex: '^(implementation/|frontend_sdl|main\.cpp|tests/).*'
+# Paths are absolute, so the filter must not be anchored at '^'.
+HeaderFilterRegex: '.*/(implementation|tests|tools)/.*\.h$|.*/frontend_sdl\.h$'
+ExcludeHeaderFilterRegex: '.*/_deps/.*'
 FormatStyle: file
 CheckOptions:
   - key: cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor

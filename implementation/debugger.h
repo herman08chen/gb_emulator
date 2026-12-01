@@ -43,11 +43,14 @@ class debugger_t {
         std::uint16_t af{}, bc{}, de{}, hl{}, sp{};
     };
 
-    explicit debugger_t(emulator_t& emulator, std::size_t log_limit = 1024);
+    // Instructions kept in the execution log by default.
+    static constexpr std::size_t default_log_limit = 1024;
+    explicit debugger_t(emulator_t& emulator, std::size_t log_limit = default_log_limit);
     debugger_t(const debugger_t&) = delete;
     debugger_t& operator=(const debugger_t&) = delete;
     debugger_t(debugger_t&&) = delete;
     debugger_t& operator=(debugger_t&&) = delete;
+    ~debugger_t() = default;
 
     // --- execution control -------------------------------------------------
     void step(); // execute exactly one instruction, then pause

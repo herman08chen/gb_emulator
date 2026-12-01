@@ -1,7 +1,10 @@
 #include "emulator.h"
 
+#include "byte_io.h"
 #include "cgb_compat_palettes.h"
+#include "hardware.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -10,12 +13,20 @@
 #include <iterator>
 #include <print>
 #include <stdexcept>
+#include <type_traits>
 
 namespace gb {
 namespace {
 // T-cycle of the machine cycle (0-3) after which a halted CPU samples the
 // interrupt lines. The CPU itself runs after T-cycle 3.
 constexpr std::uint64_t halt_sample_phase = 1;
+
+// Mooneye test protocol: a test ends by executing LD B,B and reports
+// success with the Fibonacci numbers 3, 5, 8, 13, 21, 34 in B, C, D, E, H
+// and L, or failure with 0x42 in all six.
+constexpr std::uint8_t ld_b_b_opcode = 0x40;
+constexpr std::array<std::uint8_t, 6> mooneye_pass_registers{3, 5, 8, 13, 21, 34};
+constexpr std::uint8_t mooneye_fail_register = 0x42;
 } // namespace
 
 emulator_t::emulator_t() noexcept : bus_(), cpu_(bus_), ppu_(bus_) {}
@@ -47,7 +58,8 @@ void emulator_t::reset(const bool boot_rom) noexcept {
         break;
     case model_preference::automatic:
         if (const auto* cartridge = bus_.cartridge();
-            cartridge != nullptr && (static_cast<unsigned>(cartridge->read(0x0143)) & 0x80u) != 0) {
+            cartridge != nullptr &&
+            (static_cast<unsigned>(cartridge->read(cart_header::cgb_flag)) & cart_header::cgb_flag_compatible) != 0) {
             model = hardware_model::cgb;
         }
         break;
@@ -116,7 +128,7 @@ void emulator_t::run_cycles(const cycles_t cycles) {
 }
 
 void emulator_t::run_frame() {
-    run_cycles(70224);
+    run_cycles(timing::dots_per_frame);
 }
 
 emulator_t::cycles_t emulator_t::run_instruction(const cycles_t max_cycles) {
@@ -136,14 +148,14 @@ emulator_t::run_result emulator_t::run_headless(const run_options& options) {
         const auto previous_cpu_cycle = cpu_.cycles();
         run_cycles(1);
         if (options.mooneye_protocol && cpu_.cycles() != previous_cpu_cycle &&
-            bus_.read(instruction_pc) == 0x40) {
+            bus_.read(instruction_pc) == ld_b_b_opcode) {
             const auto state = cpu_.snapshot();
-            if (state.b == 3 && state.c == 5 && state.d == 8 && state.e == 13 && state.h == 21 &&
-                state.l == 34) {
+            const std::array registers{state.b, state.c, state.d, state.e, state.h, state.l};
+            if (registers == mooneye_pass_registers) {
                 return run_result::pass;
             }
-            if (state.b == 0x42 && state.c == 0x42 && state.d == 0x42 && state.e == 0x42 &&
-                state.h == 0x42 && state.l == 0x42) {
+            if (std::ranges::all_of(registers,
+                                    [](const std::uint8_t value) { return value == mooneye_fail_register; })) {
                 if (std::getenv("GB_MOONEYE_DEBUG")) {
                     std::println(stderr,
                                  "MOONEYE_FAIL pc={:04X} af={:02X}{:02X} bc={:02X}{:02X} de={:02X}{:02X} "
@@ -151,8 +163,8 @@ emulator_t::run_result emulator_t::run_headless(const run_options& options) {
                                  "if={:02X} ie={:02X} div={:02X}",
                                  state.pc, state.a, state.f, state.b, state.c, state.d, state.e, state.h,
                                  state.l, state.sp,
-                                 bus_.read(0xFF44), bus_.read(0xFF41), bus_.read(0xFF40), bus_.read(0xFF45),
-                                 bus_.read(0xFF0F), bus_.read(0xFFFF), bus_.read(0xFF04));
+                                 bus_.read(io::ly), bus_.read(io::stat), bus_.read(io::lcdc), bus_.read(io::lyc),
+                                 bus_.read(io::if_), bus_.read(io::ie), bus_.read(io::div));
                 }
                 return run_result::fail;
             }
@@ -178,7 +190,8 @@ emulator_t::run_result emulator_t::run_headless(const run_options& options) {
 }
 
 namespace {
-constexpr std::array<char, 8> state_magic{'G', 'B', 'S', 'T', 'A', 'T', 'E', '1'};
+constexpr std::array state_magic{'G', 'B', 'S', 'T', 'A', 'T', 'E', '1'};
+using state_magic_t = std::remove_const_t<decltype(state_magic)>;
 // Bump when the layout of any serialize() changes.
 // 2: the APU wave channel state changed (2 MHz timer, sample buffer, model).
 constexpr std::uint32_t state_version = 2;
@@ -192,8 +205,9 @@ std::string emulator_t::rom_identity() const {
     const auto byte = [cartridge](const std::uint16_t address) {
         return static_cast<unsigned>(cartridge->read(address));
     };
-    return std::format("{} {:02X}{:02X}{:02X} {}", cartridge->metadata().title, byte(0x014D), byte(0x014E),
-                       byte(0x014F), cartridge->metadata().rom_size);
+    return std::format("{} {:02X}{:02X}{:02X} {}", cartridge->metadata().title, byte(cart_header::header_checksum),
+                       byte(cart_header::global_checksum), byte(cart_header::global_checksum + 1),
+                       cartridge->metadata().rom_size);
 }
 
 void emulator_t::serialize(state_io& io) {
@@ -225,7 +239,7 @@ void emulator_t::load_state(const std::span<const std::uint8_t> state) {
     {
         // Validate the header before touching the machine.
         state_io header(state);
-        std::array<char, 8> magic{};
+        state_magic_t magic{};
         std::uint32_t version = 0;
         std::vector<std::uint8_t> identity;
         header.value(magic);
@@ -247,7 +261,7 @@ void emulator_t::load_state(const std::span<const std::uint8_t> state) {
     const auto backup = save_state();
     try {
         state_io io(state);
-        std::array<char, 8> magic{};
+        state_magic_t magic{};
         std::uint32_t version = 0;
         std::vector<std::uint8_t> identity;
         io.value(magic);
@@ -259,7 +273,7 @@ void emulator_t::load_state(const std::span<const std::uint8_t> state) {
         }
     } catch (...) {
         state_io restore(backup);
-        std::array<char, 8> magic{};
+        state_magic_t magic{};
         std::uint32_t version = 0;
         std::vector<std::uint8_t> identity;
         restore.value(magic);
@@ -276,7 +290,7 @@ void emulator_t::save_state_file(const std::filesystem::path& path) {
     const auto temporary = path.string() + ".tmp";
     {
         std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-        file.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+        write_bytes(file, data);
         if (!file) {
             throw std::runtime_error("unable to write " + temporary);
         }

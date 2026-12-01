@@ -8,9 +8,12 @@ nothing executes in the background while paused.
 ## Opening the debugger
 
 Run the emulator normally (`./cmake-build-debug/gb_emulator <rom>`), then
-click **Debug** in the toolbar or press **F1** or **`** (backtick) to toggle
-the debugger panel. The toolbar's **Pause/Run**, **Step** and **Reset**
-buttons drive the same debugger, and **VRAM** shows the tile data.
+choose **Debug > Debugger** from the menu (open it with **Alt** or **F9**) or
+press **F1** or **`** (backtick) to toggle the debugger panel. The **Debug**
+menu also has **Step**, **Clear breakpoints** and the **VRAM viewer**, and
+**Emulation > Pause/Run** and **Reset** drive the same debugger. While the
+menu is open it takes the keyboard, so the panel keys below wait until it
+closes.
 
 ## Controls
 
@@ -77,5 +80,5 @@ closed and no breakpoints, emulation runs exactly as before.
 - `cpu_t::instructions_retired()` is a read-only counter used to stop after
   exactly one instruction; it does not affect emulation behavior.
 
-Tests: `tests/debugger_tests.cpp` (`gb_debugger_tests`, part of CTest and
+Tests: `tests/ui_tests.cpp` (`gb_debugger_tests`, part of CTest and
 therefore of `run_tests.py`).

@@ -39,6 +39,8 @@
 // 1 = runtime error. For --until-ldbb runs the JSON report also records the
 // Mooneye register signature found at the breakpoint (pass/fail/none).
 
+#include "bit_util.h"
+#include "byte_io.h"
 #include "emulator.h"
 
 #include <array>
@@ -50,58 +52,105 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <limits>
+#include <memory>
 #include <print>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace {
-// Blargg tests write their text from $A004 up to a terminating zero; the
-// whole 8 KiB cartridge RAM bank can hold it.
+// Exit statuses (see the header comment).
+constexpr int exit_stopped = 0;
+constexpr int exit_runtime_error = 1;
+constexpr int exit_usage_error = 2;
+constexpr int exit_timeout = 3;
+
+constexpr std::uint64_t default_max_cycles = 200'000'000;
+// How often (in T-cycles) the serial output and the Blargg cartridge RAM
+// report are polled.
+constexpr std::uint64_t serial_poll_interval = 0x400;
+constexpr std::uint64_t blargg_poll_interval = 0x10000;
+
+// Blargg cartridge RAM report: status at $A000 ($80 while running, 0 on a
+// pass), signature DE B0 61 at $A001-$A003, then the text from $A004 up to a
+// terminating zero; the whole 8 KiB cartridge RAM bank can hold it.
+constexpr std::size_t blargg_status_offset = 0;
+constexpr std::uint8_t blargg_running = 0x80;
+constexpr std::size_t blargg_signature_offset = 1;
+constexpr std::array<std::uint8_t, 3> blargg_signature{0xDE, 0xB0, 0x61};
+constexpr std::size_t blargg_text_offset = blargg_signature_offset + blargg_signature.size();
 constexpr std::size_t blargg_text_end = 0x2000;
+
+// `LD B,B`, the software breakpoint of --until-ldbb.
+constexpr std::uint8_t ld_b_b_opcode = 0x40;
+// Mooneye test results in B, C, D, E, H, L: Fibonacci numbers on a pass, all
+// 0x42 on a failure.
+constexpr std::array<std::uint8_t, 6> mooneye_pass{3, 5, 8, 13, 21, 34};
+constexpr std::uint8_t mooneye_fail = 0x42;
+
+constexpr std::uint32_t address_space_size = 0x10000;
+constexpr int decimal = 10;
+constexpr int hexadecimal = 16;
+using gb::bits_per_byte;
+
+[[nodiscard]] bool has_blargg_signature(const gb::memory_bus_t& bus) {
+    for (std::size_t i = 0; i < blargg_signature.size(); ++i) {
+        if (bus.debug_read_cartridge_ram(blargg_signature_offset + i) != blargg_signature.at(i)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 // ---------------------------------------------------------------------------
 // Minimal PNG encoder: 8-bit greyscale, zlib "stored" (uncompressed) deflate
 // blocks. No external dependency is required and the output is a valid PNG
 // that every decoder accepts.
 // ---------------------------------------------------------------------------
+// CRC-32 as PNG uses it (ISO 3309): reflected polynomial 0x04C11DB7, with
+// the register inverted before and after.
 class crc32_table {
   public:
     constexpr crc32_table() {
-        for (std::uint32_t n = 0; n < 256; ++n) {
+        for (std::uint32_t n = 0; n < table_.size(); ++n) {
             std::uint32_t c = n;
-            for (int k = 0; k < 8; ++k) {
-                c = (c & 1u) != 0 ? 0xEDB88320u ^ (c >> 1u) : c >> 1u;
+            for (unsigned k = 0; k < bits_per_byte; ++k) {
+                c = (c & 1u) != 0 ? polynomial ^ (c >> 1u) : c >> 1u;
             }
             table_.at(n) = c;
         }
     }
     [[nodiscard]] std::uint32_t update(std::uint32_t crc, const std::vector<std::uint8_t>& data,
                                        std::size_t begin) const {
-        crc ^= 0xFFFFFFFFu;
+        crc ^= inversion;
         for (std::size_t i = begin; i < data.size(); ++i) {
-            crc = table_.at((crc ^ data.at(i)) & 0xFFu) ^ (crc >> 8u);
+            crc = table_.at(static_cast<std::uint8_t>(crc ^ data.at(i))) ^ (crc >> bits_per_byte);
         }
-        return crc ^ 0xFFFFFFFFu;
+        return crc ^ inversion;
     }
 
   private:
-    std::array<std::uint32_t, 256> table_{};
+    static constexpr std::uint32_t polynomial = 0xEDB88320;
+    static constexpr std::uint32_t inversion = std::numeric_limits<std::uint32_t>::max();
+    // One entry per byte value.
+    std::array<std::uint32_t, std::size_t{1} << bits_per_byte> table_{};
 };
 
 void put_u32_be(std::vector<std::uint8_t>& out, const std::uint32_t value) {
-    out.push_back(static_cast<std::uint8_t>(value >> 24u));
-    out.push_back(static_cast<std::uint8_t>(value >> 16u));
-    out.push_back(static_cast<std::uint8_t>(value >> 8u));
-    out.push_back(static_cast<std::uint8_t>(value));
+    constexpr auto value_bits = static_cast<unsigned>(std::numeric_limits<std::uint32_t>::digits);
+    for (unsigned shift = value_bits; shift != 0;) {
+        shift -= bits_per_byte;
+        out.push_back(static_cast<std::uint8_t>(value >> shift));
+    }
 }
 
-void put_chunk(std::vector<std::uint8_t>& png, const char* type,
+void put_chunk(std::vector<std::uint8_t>& png, const std::string_view type,
                const std::vector<std::uint8_t>& payload) {
     static constexpr crc32_table crc{};
     put_u32_be(png, static_cast<std::uint32_t>(payload.size()));
     const std::size_t type_offset = png.size();
-    png.insert(png.end(), type, type + 4);
+    png.insert(png.end(), type.begin(), type.end());
     png.insert(png.end(), payload.begin(), payload.end());
     put_u32_be(png, crc.update(0, png, type_offset));
 }
@@ -120,17 +169,22 @@ std::vector<std::uint8_t> encode_png(const std::vector<std::uint8_t>& pixels, co
                    pixels.begin() + static_cast<std::ptrdiff_t>(row + stride));
     }
 
-    std::vector<std::uint8_t> zlib{0x78, 0x01};
+    // zlib header: deflate with a 32 KiB window, no preset dictionary, the
+    // lowest compression level, check bits.
+    constexpr std::array<std::uint8_t, 2> zlib_header{0x78, 0x01};
+    // A stored deflate block holds at most 65535 bytes (16-bit LEN).
+    constexpr std::size_t max_stored_block = std::numeric_limits<std::uint16_t>::max();
+    std::vector<std::uint8_t> zlib(zlib_header.begin(), zlib_header.end());
     std::size_t offset = 0;
     // At least one block, also for empty image data.
     while (true) {
-        const std::size_t length = std::min<std::size_t>(65535, raw.size() - offset);
+        const std::size_t length = std::min(max_stored_block, raw.size() - offset);
         const bool last = offset + length == raw.size();
         zlib.push_back(last ? 1 : 0);
         zlib.push_back(static_cast<std::uint8_t>(length));
-        zlib.push_back(static_cast<std::uint8_t>(length >> 8u));
+        zlib.push_back(static_cast<std::uint8_t>(length >> bits_per_byte));
         zlib.push_back(static_cast<std::uint8_t>(~length));
-        zlib.push_back(static_cast<std::uint8_t>(~length >> 8u));
+        zlib.push_back(static_cast<std::uint8_t>(~length >> bits_per_byte));
         zlib.insert(zlib.end(), raw.begin() + static_cast<std::ptrdiff_t>(offset),
                     raw.begin() + static_cast<std::ptrdiff_t>(offset + length));
         offset += length;
@@ -138,20 +192,26 @@ std::vector<std::uint8_t> encode_png(const std::vector<std::uint8_t>& pixels, co
             break;
         }
     }
+    // Adler-32 of the uncompressed data: two sums modulo the largest prime
+    // below 2^16, the second one in the high half.
+    constexpr std::uint32_t adler32_modulus = 65521;
+    constexpr unsigned adler32_high_shift = 16;
     std::uint32_t a = 1;
     std::uint32_t b = 0;
     for (const auto byte : raw) {
-        a = (a + byte) % 65521u;
-        b = (b + a) % 65521u;
+        a = (a + byte) % adler32_modulus;
+        b = (b + a) % adler32_modulus;
     }
-    put_u32_be(zlib, (b << 16u) | a);
+    put_u32_be(zlib, (b << adler32_high_shift) | a);
 
-    std::vector<std::uint8_t> png{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+    constexpr std::array<std::uint8_t, 8> png_signature{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+    constexpr std::uint8_t bit_depth = 8;
+    std::vector<std::uint8_t> png(png_signature.begin(), png_signature.end());
     std::vector<std::uint8_t> ihdr;
     put_u32_be(ihdr, width);
     put_u32_be(ihdr, height);
     // 8-bit, greyscale (0) or truecolour (2), deflate, no filter, no interlace
-    ihdr.insert(ihdr.end(), {8, static_cast<std::uint8_t>(channels == 3 ? 2 : 0), 0, 0, 0});
+    ihdr.insert(ihdr.end(), {bit_depth, static_cast<std::uint8_t>(channels == 3 ? 2 : 0), 0, 0, 0});
     put_chunk(png, "IHDR", ihdr);
     put_chunk(png, "IDAT", zlib);
     put_chunk(png, "IEND", {});
@@ -159,14 +219,15 @@ std::vector<std::uint8_t> encode_png(const std::vector<std::uint8_t>& pixels, co
 }
 
 std::uint64_t parse_u64(std::string_view text) {
-    int base = 10;
+    int base = decimal;
     if (text.starts_with("0x") || text.starts_with("0X")) {
-        base = 16;
+        base = hexadecimal;
         text.remove_prefix(2);
     }
     std::uint64_t value = 0;
-    const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value, base);
-    if (ec != std::errc{} || ptr != text.data() + text.size()) {
+    const auto* const end = std::to_address(text.end());
+    const auto [ptr, ec] = std::from_chars(std::to_address(text.begin()), end, value, base);
+    if (ec != std::errc{} || ptr != end) {
         throw std::invalid_argument("invalid number: " + std::string(text));
     }
     return value;
@@ -186,7 +247,8 @@ std::string json_escape(const std::string_view text) {
             out += "\\n";
             break;
         default:
-            if (static_cast<unsigned char>(c) < 0x20) {
+            // JSON strings must escape the control characters below U+0020.
+            if (static_cast<unsigned char>(c) < ' ') {
                 out += std::format("\\u{:04x}", static_cast<unsigned>(c));
             } else {
                 out += c;
@@ -208,17 +270,20 @@ void usage() {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) {
+    // The one place argv is treated as a raw pointer array.
+    const std::vector<std::string_view> args(
+        argv, argv + argc); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+    if (args.size() < 2) {
         usage();
-        return 2;
+        return exit_usage_error;
     }
     try {
-        std::filesystem::path rom = argv[1];
+        std::filesystem::path rom = args.at(1);
         std::filesystem::path out_image;
         std::filesystem::path out_json;
         bool until_ldbb = false;
         std::uint64_t frames = 0;
-        std::uint64_t max_cycles = 200'000'000;
+        std::uint64_t max_cycles = default_max_cycles;
         std::string serial_pass;
         std::string serial_fail;
         bool blargg_memory = false;
@@ -227,13 +292,13 @@ int main(int argc, char** argv) {
         unsigned dump_length = 0;
         bool dmg_shades = false;
         auto model = gb::emulator_t::model_preference::automatic;
-        for (int i = 2; i < argc; ++i) {
-            const std::string_view arg = argv[i];
+        for (std::size_t i = 2; i < args.size(); ++i) {
+            const std::string_view arg = args.at(i);
             auto value = [&] -> std::string_view {
-                if (i + 1 >= argc) {
+                if (i + 1 >= args.size()) {
                     throw std::invalid_argument(std::string(arg) + " requires a value");
                 }
-                return argv[++i];
+                return args.at(++i);
             };
             if (arg == "--out") {
                 out_image = value();
@@ -257,9 +322,9 @@ int main(int argc, char** argv) {
                 if (colon == std::string_view::npos) {
                     throw std::invalid_argument("--dump-memory needs ADDR:LEN");
                 }
-                dump_address = static_cast<unsigned>(std::stoul(std::string(spec.substr(0, colon)), nullptr, 16));
+                dump_address = static_cast<unsigned>(std::stoul(std::string(spec.substr(0, colon)), nullptr, hexadecimal));
                 dump_length = static_cast<unsigned>(parse_u64(spec.substr(colon + 1)));
-                if (dump_address + dump_length > 0x10000u) {
+                if (dump_address + dump_length > address_space_size) {
                     throw std::invalid_argument("--dump-memory range exceeds the address space");
                 }
             } else if (arg == "--dmg-shades") {
@@ -279,12 +344,12 @@ int main(int argc, char** argv) {
                 max_cycles = parse_u64(value());
             } else {
                 usage();
-                return 2;
+                return exit_usage_error;
             }
         }
         if (!until_ldbb && frames == 0 && serial_pass.empty() && serial_fail.empty() && !blargg_memory) {
             std::println(stderr, "gb_test_runner: need a stop condition (--until-ldbb, --frames, --serial-*)");
-            return 2;
+            return exit_usage_error;
         }
 
         gb::emulator_t emulator;
@@ -311,7 +376,7 @@ int main(int argc, char** argv) {
                     break;
                 }
             }
-            if ((cycles & 0x3FFu) == 0 && (!serial_pass.empty() || !serial_fail.empty())) {
+            if (cycles % serial_poll_interval == 0 && (!serial_pass.empty() || !serial_fail.empty())) {
                 serial += emulator.take_serial_output();
                 if (!serial_pass.empty() && serial.contains(serial_pass)) {
                     stop_reason = "serial_pass";
@@ -322,12 +387,11 @@ int main(int argc, char** argv) {
                     break;
                 }
             }
-            if (blargg_memory && (cycles & 0xFFFFu) == 0) {
+            if (blargg_memory && cycles % blargg_poll_interval == 0) {
                 const auto& bus = emulator.bus();
-                if (bus.debug_read_cartridge_ram(1) == 0xDE && bus.debug_read_cartridge_ram(2) == 0xB0 &&
-                    bus.debug_read_cartridge_ram(3) == 0x61 && bus.debug_read_cartridge_ram(0) != 0x80) {
-                    stop_reason = bus.debug_read_cartridge_ram(0) == 0 ? "memory_pass" : "memory_fail";
-                    for (std::size_t i = 4; i < blargg_text_end; ++i) {
+                if (has_blargg_signature(bus) && bus.debug_read_cartridge_ram(blargg_status_offset) != blargg_running) {
+                    stop_reason = bus.debug_read_cartridge_ram(blargg_status_offset) == 0 ? "memory_pass" : "memory_fail";
+                    for (std::size_t i = blargg_text_offset; i < blargg_text_end; ++i) {
                         const auto c = bus.debug_read_cartridge_ram(i);
                         if (c == 0) {
                             break;
@@ -336,10 +400,9 @@ int main(int argc, char** argv) {
                     }
                     break;
                 }
-                if (blargg_text_length != 0 && bus.debug_read_cartridge_ram(1) == 0xDE &&
-                    bus.debug_read_cartridge_ram(2) == 0xB0 && bus.debug_read_cartridge_ram(3) == 0x61) {
+                if (blargg_text_length != 0 && has_blargg_signature(bus)) {
                     std::string text;
-                    for (std::size_t i = 4; i < blargg_text_end && text.size() < blargg_text_length; ++i) {
+                    for (std::size_t i = blargg_text_offset; i < blargg_text_end && text.size() < blargg_text_length; ++i) {
                         const auto c = bus.debug_read_cartridge_ram(i);
                         if (c == 0) {
                             break;
@@ -353,14 +416,14 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            if (until_ldbb && emulator.cpu().instructions_retired() != retired && opcode == 0x40 &&
+            if (until_ldbb && emulator.cpu().instructions_retired() != retired && opcode == ld_b_b_opcode &&
                 emulator.cpu().program_counter() == static_cast<std::uint16_t>(pc + 1)) {
                 stop_reason = "ldbb";
                 const auto s = emulator.cpu().snapshot();
-                if (s.b == 3 && s.c == 5 && s.d == 8 && s.e == 13 && s.h == 21 && s.l == 34) {
+                const std::array<std::uint8_t, mooneye_pass.size()> registers{s.b, s.c, s.d, s.e, s.h, s.l};
+                if (registers == mooneye_pass) {
                     mooneye = "pass";
-                } else if (s.b == 0x42 && s.c == 0x42 && s.d == 0x42 && s.e == 0x42 &&
-                           s.h == 0x42 && s.l == 0x42) {
+                } else if (std::ranges::all_of(registers, [](const std::uint8_t r) { return r == mooneye_fail; })) {
                     mooneye = "fail";
                 }
                 break;
@@ -370,9 +433,8 @@ int main(int argc, char** argv) {
         if (stop_reason == "timeout" && blargg_memory) {
             // Report what a still-running Blargg test has printed so far.
             const auto& bus = emulator.bus();
-            if (bus.debug_read_cartridge_ram(1) == 0xDE && bus.debug_read_cartridge_ram(2) == 0xB0 &&
-                bus.debug_read_cartridge_ram(3) == 0x61) {
-                for (std::size_t i = 4; i < blargg_text_end; ++i) {
+            if (has_blargg_signature(bus)) {
+                for (std::size_t i = blargg_text_offset; i < blargg_text_end; ++i) {
                     const auto c = bus.debug_read_cartridge_ram(i);
                     if (c == 0) {
                         break;
@@ -412,8 +474,7 @@ int main(int argc, char** argv) {
                 std::filesystem::create_directories(out_image.parent_path());
             }
             std::ofstream file(out_image, std::ios::binary);
-            file.write(reinterpret_cast<const char*>(png.data()),
-                       static_cast<std::streamsize>(png.size()));
+            gb::write_bytes(file, png);
             if (!file) {
                 throw std::runtime_error("unable to write " + out_image.string());
             }
@@ -440,9 +501,9 @@ int main(int argc, char** argv) {
         } else {
             std::print("{}", report);
         }
-        return stop_reason == "timeout" ? 3 : 0;
+        return stop_reason == "timeout" ? exit_timeout : exit_stopped;
     } catch (const std::exception& error) {
         std::println(stderr, "gb_test_runner: {}", error.what());
-        return 1;
+        return exit_runtime_error;
     }
 }

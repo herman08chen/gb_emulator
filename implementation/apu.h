@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "hardware.h"
 #include "save_state.h"
 
 namespace gb {
@@ -85,7 +86,7 @@ class apu_t {
   private:
     // The sound registers NR10..NR44 at the index (address - 0xFF10) and the
     // wave RAM at the index 0x20..0x2F.
-    std::array<u8, 0x30> regs_{};
+    std::array<u8, io::wave_ram_end - io::nr10> regs_{};
     // The length counters of the four channels. A counter that reached zero
     // stays at zero until a trigger reloads it.
     std::array<unsigned, 4> length_{};
@@ -132,7 +133,9 @@ class apu_t {
     unsigned long long tick_count_{};
     unsigned frame_step_{};
     unsigned sample_phase_{};
-    std::uint16_t noise_lfsr_{0x7FFF};
+    // A trigger fills the noise channel's 15-bit LFSR with ones.
+    static constexpr std::uint16_t noise_lfsr_seed = 0x7FFF;
+    std::uint16_t noise_lfsr_{noise_lfsr_seed};
     std::vector<std::int16_t> samples_;
 
     [[nodiscard]] int channel_output(unsigned channel) const noexcept;

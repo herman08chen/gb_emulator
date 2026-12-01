@@ -4,23 +4,29 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
+#include <string_view>
+
+#include "bit_util.h"
 
 namespace gb {
 
 // Format an 8-bit value as two uppercase hex digits, e.g. 0x42 -> "42".
 // constexpr so it can be used in constant expressions.
-[[nodiscard]] inline constexpr std::string hex2(const unsigned value) noexcept {
-    constexpr char digits[] = "0123456789ABCDEF";
+[[nodiscard]] constexpr std::string hex2(const unsigned value) noexcept {
+    constexpr std::string_view digits = "0123456789ABCDEF";
+    // One digit per 4-bit nibble, high nibble first.
     return std::string{
-        digits[(value >> 4u) & 0x0Fu],
-        digits[static_cast<unsigned>(value) & 0x0Fu],
+        digits.at((value >> 4u) % digits.size()),
+        digits.at(value % digits.size()),
     };
 }
 
 // Format a 16-bit value as four uppercase hex digits, e.g. 0xC000 -> "C000".
-[[nodiscard]] inline constexpr std::string hex4(const unsigned value) noexcept {
-    return hex2((value >> 8u) & 0xFFu) + hex2(static_cast<unsigned>(value) & 0xFFu);
+[[nodiscard]] constexpr std::string hex4(const unsigned value) noexcept {
+    // hex2 formats the low byte of its argument: high byte first.
+    return hex2(value >> bits_per_byte) + hex2(value);
 }
 
 } // namespace gb

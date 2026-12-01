@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "cpu.h"
+#include "hardware.h"
 #include "memory_bus.h"
 #include "ppu.h"
 
@@ -23,6 +24,7 @@ class emulator_t {
     emulator_t& operator=(const emulator_t&) = delete;
     emulator_t(emulator_t&&) = delete;
     emulator_t& operator=(emulator_t&&) = delete;
+    ~emulator_t() = default;
     // Which console to emulate. `automatic` picks the CGB for cartridges
     // that advertise CGB support (header $0143 bit 7) and the DMG otherwise.
     enum class model_preference : std::uint8_t { automatic, dmg, cgb };
@@ -57,10 +59,10 @@ class emulator_t {
     // (bus, PPU, CPU). If the CPU is halted or stopped with nothing to wake
     // it, time advances up to max_cycles without retiring an instruction.
     // Returns the number of T-cycles consumed.
-    cycles_t run_instruction(cycles_t max_cycles = 4'194'304);
+    cycles_t run_instruction(cycles_t max_cycles = timing::master_clock_hz); // one emulated second
     enum class run_result { stopped, timeout, pass, fail };
     struct run_options {
-        cycles_t max_cycles{4'194'304};
+        cycles_t max_cycles{timing::master_clock_hz}; // one emulated second
         std::string pass_marker{"Passed"};
         std::string fail_marker{"Failed"};
         bool mooneye_protocol{};

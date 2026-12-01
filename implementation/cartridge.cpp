@@ -1,5 +1,8 @@
 #include "cartridge.h"
 
+#include "bit_util.h"
+#include "byte_io.h"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -7,10 +10,127 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 
 namespace gb {
 namespace {
+
+using u8 = cartridge_t::u8;
+
+
+// ROM size codes, header byte 0x0148 (Pan Docs, "The Cartridge Header"):
+// codes 0x00-0x08 mean 32 KiB << code; the unofficial codes 0x52-0x54 mean
+// 72, 80 and 96 banks.
+constexpr u8 last_power_of_two_rom_size_code = 0x08; // 8 MiB
+constexpr std::size_t smallest_rom_size = std::size_t{memory_map::rom_bank_size} * 2;
+struct odd_rom_size {
+    u8 code;
+    std::size_t banks;
+};
+constexpr std::array odd_rom_sizes{odd_rom_size{0x52, 72}, odd_rom_size{0x53, 80}, odd_rom_size{0x54, 96}};
+
+// External RAM size per RAM size code, header byte 0x0149 (Pan Docs, "The
+// Cartridge Header"); code 0x01 (2 KiB) is unofficial.
+constexpr std::array<std::size_t, 6> ram_size_by_code{0, 0x800, 0x2000, 0x8000, 0x20000, 0x10000};
+
+// The supported cartridge types, header byte 0x0147 (Pan Docs, "The
+// Cartridge Header"): the mapper and whether the cartridge has external RAM
+// and a battery.
+enum class mapper : std::uint8_t { none, mbc1, mbc2, mbc3, mbc5 };
+struct cartridge_type {
+    u8 code;
+    mapper kind;
+    bool ram;
+    bool battery;
+};
+constexpr std::array cartridge_types{
+    cartridge_type{cart_type::rom_only, mapper::none, false, false},
+    cartridge_type{cart_type::rom_ram, mapper::none, true, false},
+    cartridge_type{cart_type::rom_ram_battery, mapper::none, true, true},
+    cartridge_type{cart_type::mbc1, mapper::mbc1, false, false},
+    cartridge_type{cart_type::mbc1_ram, mapper::mbc1, true, false},
+    cartridge_type{cart_type::mbc1_ram_battery, mapper::mbc1, true, true},
+    cartridge_type{cart_type::mbc2, mapper::mbc2, false, false},
+    cartridge_type{cart_type::mbc2_battery, mapper::mbc2, false, true},
+    cartridge_type{cart_type::mbc3_timer_battery, mapper::mbc3, false, true},
+    cartridge_type{cart_type::mbc3_timer_ram_battery, mapper::mbc3, true, true},
+    cartridge_type{cart_type::mbc3, mapper::mbc3, false, false},
+    cartridge_type{cart_type::mbc3_ram, mapper::mbc3, true, false},
+    cartridge_type{cart_type::mbc3_ram_battery, mapper::mbc3, true, true},
+    cartridge_type{cart_type::mbc5, mapper::mbc5, false, false},
+    cartridge_type{cart_type::mbc5_ram, mapper::mbc5, true, false},
+    cartridge_type{cart_type::mbc5_ram_battery, mapper::mbc5, true, true},
+    cartridge_type{cart_type::mbc5_rumble, mapper::mbc5, false, false},
+    cartridge_type{cart_type::mbc5_rumble_ram, mapper::mbc5, true, false},
+    cartridge_type{cart_type::mbc5_rumble_ram_battery, mapper::mbc5, true, true},
+};
+
+// MBC RAM enable register (0000-1FFF): RAM is enabled while the low nibble
+// of the last write is mbc::ram_enable_value (Pan Docs, "MBC1").
+constexpr unsigned ram_enable_mask = 0x0F;
+[[nodiscard]] constexpr bool enables_ram(const u8 value) noexcept {
+    return (static_cast<unsigned>(value) & ram_enable_mask) == mbc::ram_enable_value;
+}
+
+// MBC1 (Pan Docs, "MBC1"): a 5-bit ROM bank register (BANK1, 2000-3FFF) and
+// a 2-bit register (BANK2, 4000-5FFF) that supplies ROM bank bits 5-6 or the
+// RAM bank. MBC1M multicarts wire only 4 bits of BANK1, so BANK2 selects one
+// of four 256 KiB games; bit 4 of a BANK1 write is kept for the MBC1M bank 0
+// quirk (see selected_rom_bank()).
+constexpr unsigned mbc1_bank1_bits = 5;
+constexpr unsigned mbc1_bank1_mask = (1u << mbc1_bank1_bits) - 1u;
+constexpr unsigned mbc1_bank2_mask = 0x03;
+constexpr unsigned mbc1m_bank1_bits = 4;
+constexpr unsigned mbc1m_bank1_mask = (1u << mbc1m_bank1_bits) - 1u;
+constexpr unsigned mbc1m_bank1_bit4 = 1u << mbc1m_bank1_bits;
+constexpr unsigned mbc1_banking_mode_bit = 0x01;
+constexpr std::size_t mbc1m_game_size = std::size_t{memory_map::rom_bank_size} << mbc1m_bank1_bits; // 256 KiB
+constexpr std::size_t mbc1m_rom_size = 4 * mbc1m_game_size;                                         // 8 Mbit
+
+// MBC2 (Pan Docs, "MBC2"): in 0000-3FFF, address bit 8 selects between RAM
+// enable (0) and the 4-bit ROM bank register (1). The built-in RAM holds
+// 4-bit values, mirrored across A000-BFFF; the upper nibble reads as 1s.
+constexpr unsigned mbc2_rom_bank_select = 0x0100;
+constexpr unsigned mbc2_rom_bank_mask = 0x0F;
+constexpr unsigned mbc2_ram_address_mask = mbc::mbc2_ram_size - 1u;
+constexpr unsigned mbc2_ram_value_mask = 0x0F;
+constexpr unsigned mbc2_ram_unused_bits = 0xF0;
+
+// MBC3 (Pan Docs, "MBC3"): a 7-bit ROM bank register; RAM bank values
+// 0x00-0x03 select RAM, mbc3_rtc::seconds..day_high an RTC register.
+constexpr unsigned mbc3_rom_bank_mask = 0x7F;
+constexpr u8 mbc3_last_ram_bank = 0x03;
+// Indices of the RTC registers, in the order of their select values
+// mbc3_rtc::seconds..day_high: S, M, H, DL (day counter bits 0-7) and DH
+// (day counter bit 8, halt, day carry).
+constexpr std::size_t rtc_s = 0;
+constexpr std::size_t rtc_m = 1;
+constexpr std::size_t rtc_h = 2;
+constexpr std::size_t rtc_dl = 3;
+constexpr std::size_t rtc_dh = 4;
+constexpr std::size_t rtc_register_count = mbc3_rtc::day_high - mbc3_rtc::seconds + 1;
+// The bits each RTC register implements.
+constexpr std::array<unsigned, rtc_register_count> rtc_register_masks{
+    0x3F, 0x3F, 0x1F, 0xFF, mbc3_rtc::day_carry | mbc3_rtc::halt | mbc3_rtc::day_bit8,
+};
+constexpr unsigned rtc_day_counter_bits = 9;
+constexpr unsigned rtc_day_counter_mask = (1u << rtc_day_counter_bits) - 1u;
+constexpr unsigned seconds_per_minute = std::chrono::minutes::period::num;
+constexpr unsigned minutes_per_hour = std::chrono::hours::period::num / std::chrono::minutes::period::num;
+constexpr unsigned hours_per_day = std::chrono::days::period::num / std::chrono::hours::period::num;
+using rtc_duration = std::chrono::duration<std::uint64_t>;
+using rtc_days = std::chrono::duration<std::uint64_t, std::chrono::days::period>;
+
+// MBC5 (Pan Docs, "MBC5"): a 9-bit ROM bank written as its low 8 bits
+// (2000-2FFF) and bit 8 (3000-3FFF), and a 4-bit RAM bank register. On
+// rumble cartridges bit 3 of the RAM bank register drives the motor.
+constexpr std::uint16_t mbc5_rom_bank_high = 0x3000;
+constexpr unsigned mbc5_rom_bank_low_mask = 0xFF;
+constexpr unsigned mbc5_rom_bank_bit8 = 1u << bits_per_byte;
+constexpr unsigned mbc5_ram_bank_mask = 0x0F;
+constexpr unsigned mbc5_rumble_motor = 0x08;
+constexpr unsigned mbc5_rumble_ram_bank_mask = 0x07;
 
 std::vector<std::uint8_t> read_save_file(const std::filesystem::path& path,
                                          const std::size_t expected_size) {
@@ -26,8 +146,7 @@ std::vector<std::uint8_t> read_save_file(const std::filesystem::path& path,
     if (!input) {
         throw std::runtime_error("unable to open cartridge save file");
     }
-    std::vector<std::uint8_t> data(expected_size);
-    input.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    std::vector<std::uint8_t> data = read_bytes(input, expected_size);
     if (!input || input.peek() != std::char_traits<char>::eof()) {
         throw std::runtime_error("unable to read complete cartridge save file");
     }
@@ -43,39 +162,23 @@ bool save_exists(const std::filesystem::path& path) {
     return exists;
 }
 
-std::size_t decode_rom_size(const cartridge_t::u8 code) {
-    if (code <= 8) {
-        return std::size_t{0x8000} << code;
+std::size_t decode_rom_size(const u8 code) {
+    if (code <= last_power_of_two_rom_size_code) {
+        return smallest_rom_size << code;
     }
-    if (code == 0x52) {
-        return std::size_t{72} * 0x4000;
-    }
-    if (code == 0x53) {
-        return std::size_t{80} * 0x4000;
-    }
-    if (code == 0x54) {
-        return std::size_t{96} * 0x4000;
+    for (const auto& [odd_code, banks] : odd_rom_sizes) {
+        if (code == odd_code) {
+            return banks * memory_map::rom_bank_size;
+        }
     }
     throw std::runtime_error("unsupported cartridge ROM size code");
 }
 
-std::size_t decode_ram_size(const cartridge_t::u8 code) {
-    switch (code) {
-    case 0x00:
-        return 0;
-    case 0x01:
-        return 0x800;
-    case 0x02:
-        return 0x2000;
-    case 0x03:
-        return 0x8000;
-    case 0x04:
-        return 0x20000;
-    case 0x05:
-        return 0x10000;
-    default:
+std::size_t decode_ram_size(const u8 code) {
+    if (code >= ram_size_by_code.size()) {
         throw std::runtime_error("unsupported cartridge RAM size code");
     }
+    return ram_size_by_code.at(code);
 }
 
 // Atomically save `data` to `path` using a temp file and rename.
@@ -92,21 +195,32 @@ class banked_cartridge : public cartridge_t {
     banked_cartridge(std::vector<u8> data, header metadata)
         : rom(std::move(data)), ram(metadata.ram_size), info(std::move(metadata)) {
         if (rom.size() < info.rom_size) {
-            rom.resize(info.rom_size, 0xFF);
+            rom.resize(info.rom_size, memory_map::open_bus);
         }
+    }
+
+    [[nodiscard]] static constexpr bool in_ext_ram(const u16 address) noexcept {
+        return address >= memory_map::ext_ram_start && address < memory_map::ext_ram_end;
+    }
+    // Index into `ram` of `address` (in A000-BFFF) in external RAM bank `bank`.
+    [[nodiscard]] static constexpr std::size_t ext_ram_index(const std::size_t bank, const u16 address) noexcept {
+        return (bank * memory_map::ext_ram_bank_size) + address - memory_map::ext_ram_start;
+    }
+    [[nodiscard]] std::size_t ram_bank_count() const noexcept {
+        return ram.size() / memory_map::ext_ram_bank_size;
     }
 
     [[nodiscard]] u8 rom_byte(const std::size_t bank, const u16 offset) const noexcept {
-        const auto bank_count = rom.size() / 0x4000;
+        const auto bank_count = rom.size() / memory_map::rom_bank_size;
         if (bank_count == 0) {
-            return 0xFF;
+            return memory_map::open_bus;
         }
-        const auto index = ((bank % bank_count) * 0x4000) + offset;
-        return index < rom.size() ? rom.at(index) : 0xFF;
+        const auto index = ((bank % bank_count) * memory_map::rom_bank_size) + offset;
+        return index < rom.size() ? rom.at(index) : memory_map::open_bus;
     }
 
     [[nodiscard]] u8 ram_byte(const std::size_t index) const noexcept {
-        return index < ram.size() ? ram.at(index) : 0xFF;
+        return index < ram.size() ? ram.at(index) : memory_map::open_bus;
     }
 
     void set_ram_byte(const std::size_t index, const u8 value) noexcept {
@@ -116,7 +230,7 @@ class banked_cartridge : public cartridge_t {
     }
 
     [[nodiscard]] u8 debug_read_ram(const std::size_t offset) const noexcept override {
-        return offset < ram.size() ? ram.at(offset) : 0xFF;
+        return offset < ram.size() ? ram.at(offset) : memory_map::open_bus;
     }
 
     [[nodiscard]] const header& metadata() const noexcept override {
@@ -153,8 +267,7 @@ void save_to_file(const std::filesystem::path& path,
     if (!output) {
         throw std::runtime_error("unable to open cartridge save file");
     }
-    output.write(reinterpret_cast<const char*>(data.data()),
-                 static_cast<std::streamsize>(data.size()));
+    write_bytes(output, data);
     output.flush();
     if (!output) {
         throw std::runtime_error("unable to write cartridge save file");
@@ -178,20 +291,20 @@ class rom_only final : public banked_cartridge {
     explicit rom_only(std::vector<u8> data, header metadata)
         : banked_cartridge(std::move(data), std::move(metadata)) {}
     [[nodiscard]] u8 read(const u16 address) const noexcept override {
-        if (address < 0x4000) {
+        if (address < memory_map::rom_bankn_start) {
             return rom_byte(0, address);
         }
-        if (address < 0x8000) {
-            return rom_byte(1, address - 0x4000);
+        if (address < memory_map::rom_end) {
+            return rom_byte(1, address - memory_map::rom_bankn_start);
         }
-        if (address >= 0xA000 && address < 0xC000) {
-            return ram_byte(address - 0xA000);
+        if (in_ext_ram(address)) {
+            return ram_byte(ext_ram_index(0, address));
         }
-        return 0xFF;
+        return memory_map::open_bus;
     }
     void write(const u16 address, const u8 value) noexcept override {
-        if (address >= 0xA000 && address < 0xC000) {
-            set_ram_byte(address - 0xA000, value);
+        if (in_ext_ram(address)) {
+            set_ram_byte(ext_ram_index(0, address), value);
         }
     }
 };
@@ -224,22 +337,22 @@ class mbc1 final : public banked_cartridge {
             // region base). Mooneye multicart_rom_8Mb shows bit 4 of the 2000-3FFF
             // write disables the 4000-7FFF inner-bank-zero quirk for MBC1M, allowing
             // bank 0 within the selected region.
-            const auto region = static_cast<std::size_t>(bank_high_ & 0x03u) << 4u;
+            const auto region = static_cast<std::size_t>(bank_high_ & mbc1_bank2_mask) << mbc1m_bank1_bits;
             if (lower) {
                 return ram_mode_ ? region : 0;
             }
-            auto bank = region | static_cast<std::size_t>(rom_bank_ & 0x0Fu);
-            if ((bank & 0x0Fu) == 0 && !mbc1m_upper_bank0_) {
+            auto bank = region | static_cast<std::size_t>(rom_bank_ & mbc1m_bank1_mask);
+            if ((bank & mbc1m_bank1_mask) == 0 && !mbc1m_upper_bank0_) {
                 ++bank;
             }
             return bank;
         }
         if (lower) {
-            return ram_mode_ ? static_cast<std::size_t>(bank_high_) << 5u : 0;
+            return ram_mode_ ? static_cast<std::size_t>(bank_high_) << mbc1_bank1_bits : 0;
         }
-        auto bank = static_cast<std::size_t>(rom_bank_ & 0x1Fu) |
-                    (static_cast<std::size_t>(bank_high_) << 5u);
-        if ((bank & 0x1Fu) == 0) {
+        auto bank = static_cast<std::size_t>(rom_bank_ & mbc1_bank1_mask) |
+                    (static_cast<std::size_t>(bank_high_) << mbc1_bank1_bits);
+        if ((bank & mbc1_bank1_mask) == 0) {
             ++bank;
         }
         return bank;
@@ -248,43 +361,43 @@ class mbc1 final : public banked_cartridge {
         return static_cast<unsigned>(selected_rom_bank(false));
     }
     [[nodiscard]] unsigned current_ram_bank() const noexcept override {
-        const auto bank_count = ram.size() / 0x2000;
+        const auto bank_count = ram_bank_count();
         if (!ram_mode_ || bank_count == 0) {
             return 0;
         }
-        return static_cast<unsigned>((bank_high_ & 0x03u) % bank_count);
+        return static_cast<unsigned>((bank_high_ & mbc1_bank2_mask) % bank_count);
     }
     [[nodiscard]] u8 read(const u16 address) const noexcept override {
 
-        if (address < 0x4000) {
+        if (address < memory_map::rom_bankn_start) {
             return rom_byte(selected_rom_bank(true), address);
         }
-        if (address < 0x8000) {
-            return rom_byte(selected_rom_bank(false), address - 0x4000);
+        if (address < memory_map::rom_end) {
+            return rom_byte(selected_rom_bank(false), address - memory_map::rom_bankn_start);
         }
-        if (address >= 0xA000 && address < 0xC000 && ram_enabled_ && !ram.empty()) {
-            const auto bank_count = ram.size() / 0x2000;
-            const auto bank = (ram_mode_ && bank_count > 0) ? (bank_high_ & 0x03u) % bank_count : 0;
-            return ram_byte((static_cast<std::size_t>(bank) * 0x2000) + address - 0xA000);
+        if (in_ext_ram(address) && ram_enabled_ && !ram.empty()) {
+            const auto bank_count = ram_bank_count();
+            const auto bank = (ram_mode_ && bank_count > 0) ? (bank_high_ & mbc1_bank2_mask) % bank_count : 0;
+            return ram_byte(ext_ram_index(bank, address));
         }
-        return 0xFF;
+        return memory_map::open_bus;
     }
     void write(const u16 address, const u8 value) noexcept override {
-        if (address < 0x2000) {
-            ram_enabled_ = (static_cast<unsigned>(value) & 0x0Fu) == 0x0A;
-        } else if (address < 0x4000) {
-            rom_bank_ = multicart_ ? static_cast<u8>(static_cast<unsigned>(value) & 0x0Fu)
-                                   : static_cast<u8>(static_cast<unsigned>(value) & 0x1Fu);
-            mbc1m_upper_bank0_ = (static_cast<unsigned>(value) & 0x10u) != 0;
+        if (address < mbc::rom_bank) {
+            ram_enabled_ = enables_ram(value);
+        } else if (address < mbc::ram_bank) {
+            rom_bank_ = multicart_ ? static_cast<u8>(static_cast<unsigned>(value) & mbc1m_bank1_mask)
+                                   : static_cast<u8>(static_cast<unsigned>(value) & mbc1_bank1_mask);
+            mbc1m_upper_bank0_ = (static_cast<unsigned>(value) & mbc1m_bank1_bit4) != 0;
             // Zero-quirk is applied at read time so MBC1M can optionally allow bank 0.
-        } else if (address < 0x6000) {
-            bank_high_ = static_cast<u8>(static_cast<unsigned>(value) & 0x03u);
-        } else if (address < 0x8000) {
-            ram_mode_ = (static_cast<unsigned>(value) & 0x01u) != 0;
-        } else if (address >= 0xA000 && address < 0xC000 && ram_enabled_ && !ram.empty()) {
-            const auto bank_count = ram.size() / 0x2000;
-            const auto bank = (ram_mode_ && bank_count > 0) ? (bank_high_ & 0x03u) % bank_count : 0;
-            set_ram_byte((static_cast<std::size_t>(bank) * 0x2000) + address - 0xA000, value);
+        } else if (address < mbc::banking_mode) {
+            bank_high_ = static_cast<u8>(static_cast<unsigned>(value) & mbc1_bank2_mask);
+        } else if (address < memory_map::rom_end) {
+            ram_mode_ = (static_cast<unsigned>(value) & mbc1_banking_mode_bit) != 0;
+        } else if (in_ext_ram(address) && ram_enabled_ && !ram.empty()) {
+            const auto bank_count = ram_bank_count();
+            const auto bank = (ram_mode_ && bank_count > 0) ? (bank_high_ & mbc1_bank2_mask) % bank_count : 0;
+            set_ram_byte(ext_ram_index(bank, address), value);
         }
     }
 };
@@ -292,7 +405,11 @@ class mbc1 final : public banked_cartridge {
 class mbc2 final : public banked_cartridge {
     u8 rom_bank{1};
     bool ram_enabled{};
-    std::array<u8, 512> internal_ram_{};
+    std::array<u8, mbc::mbc2_ram_size> internal_ram_{};
+
+    [[nodiscard]] static std::size_t internal_ram_index(const u16 address) noexcept {
+        return (static_cast<unsigned>(address) - memory_map::ext_ram_start) & mbc2_ram_address_mask;
+    }
 
   public:
     void serialize(state_io& io) override {
@@ -307,35 +424,35 @@ class mbc2 final : public banked_cartridge {
         return rom_bank;
     }
     [[nodiscard]] u8 read(const u16 address) const noexcept override {
-        if (address < 0x4000) {
+        if (address < memory_map::rom_bankn_start) {
             return rom_byte(0, address);
         }
-        if (address < 0x8000) {
-            return rom_byte(rom_bank, address - 0x4000);
+        if (address < memory_map::rom_end) {
+            return rom_byte(rom_bank, address - memory_map::rom_bankn_start);
         }
-        if (address >= 0xA000 && address < 0xC000 && ram_enabled) {
+        if (in_ext_ram(address) && ram_enabled) {
             return static_cast<u8>(
-                (static_cast<unsigned>(internal_ram_.at((address - 0xA000u) & 0x01FFu)) | 0xF0u));
+                (static_cast<unsigned>(internal_ram_.at(internal_ram_index(address))) | mbc2_ram_unused_bits));
         }
-        return 0xFF;
+        return memory_map::open_bus;
     }
     void write(const u16 address, const u8 value) noexcept override {
-        if (address < 0x4000) {
-            if ((static_cast<unsigned>(address) & 0x0100u) == 0) {
-                ram_enabled = (static_cast<unsigned>(value) & 0x0Fu) == 0x0A;
+        if (address < memory_map::rom_bankn_start) {
+            if ((static_cast<unsigned>(address) & mbc2_rom_bank_select) == 0) {
+                ram_enabled = enables_ram(value);
             } else {
-                rom_bank = static_cast<u8>(static_cast<unsigned>(value) & 0x0Fu);
+                rom_bank = static_cast<u8>(static_cast<unsigned>(value) & mbc2_rom_bank_mask);
                 if (rom_bank == 0) {
                     rom_bank = 1;
                 }
             }
-        } else if (address >= 0xA000 && address < 0xC000 && ram_enabled) {
-            internal_ram_.at((address - 0xA000u) & 0x01FFu) =
-                static_cast<u8>(static_cast<unsigned>(value) & 0x0Fu);
+        } else if (in_ext_ram(address) && ram_enabled) {
+            internal_ram_.at(internal_ram_index(address)) =
+                static_cast<u8>(static_cast<unsigned>(value) & mbc2_ram_value_mask);
         }
     }
     [[nodiscard]] u8 debug_read_ram(const std::size_t offset) const noexcept override {
-        return offset < internal_ram_.size() ? internal_ram_.at(offset) : 0xFF;
+        return offset < internal_ram_.size() ? internal_ram_.at(offset) : memory_map::open_bus;
     }
     void load_save(const std::filesystem::path& path) override {
         if (!info.battery) {
@@ -359,8 +476,8 @@ class mbc3 final : public banked_cartridge {
     u8 rom_bank{1};
     u8 ram_select{};
     bool ram_enabled{};
-    std::array<u8, 5> rtc{};
-    std::array<u8, 5> latched_rtc{};
+    std::array<u8, rtc_register_count> rtc{};
+    std::array<u8, rtc_register_count> latched_rtc{};
     u8 latch_state{};
     std::uint64_t rtc_cycles{};
 
@@ -376,32 +493,33 @@ class mbc3 final : public banked_cartridge {
     // an out-of-range value written by software (e.g. minutes = 63) wraps to
     // 0 *without* a carry (Mealybug Tearoom mbc3_rtc, SameBoy).
     void tick_second() noexcept {
-        auto& seconds = rtc.at(0);
-        auto& minutes = rtc.at(1);
-        auto& hours = rtc.at(2);
-        if (seconds != 59) {
-            seconds = static_cast<u8>((seconds + 1u) & 0x3Fu);
+        // Increments one register in its own width; true when it carries.
+        const auto increment = [this](const std::size_t reg, const unsigned period) {
+            auto& counter = rtc.at(reg);
+            if (counter + 1u != period) {
+                counter = static_cast<u8>((counter + 1u) & rtc_register_masks.at(reg));
+                return false;
+            }
+            counter = 0;
+            return true;
+        };
+        if (!increment(rtc_s, seconds_per_minute) || !increment(rtc_m, minutes_per_hour) ||
+            !increment(rtc_h, hours_per_day)) {
             return;
         }
-        seconds = 0;
-        if (minutes != 59) {
-            minutes = static_cast<u8>((minutes + 1u) & 0x3Fu);
-            return;
-        }
-        minutes = 0;
-        if (hours != 23) {
-            hours = static_cast<u8>((hours + 1u) & 0x1Fu);
-            return;
-        }
-        hours = 0;
-        unsigned days = static_cast<unsigned>(rtc.at(3)) | ((static_cast<unsigned>(rtc.at(4)) & 1u) << 8u);
-        days = (days + 1u) & 0x1FFu;
-        rtc.at(3) = static_cast<u8>(days & 0xFFu);
-        unsigned high = (static_cast<unsigned>(rtc.at(4)) & 0xFEu) | (days >> 8u);
+        const unsigned days = (day_counter() + 1u) & rtc_day_counter_mask;
+        rtc.at(rtc_dl) = static_cast<u8>(days);
+        unsigned high = (static_cast<unsigned>(rtc.at(rtc_dh)) & ~mbc3_rtc::day_bit8) | (days >> bits_per_byte);
         if (days == 0) {
-            high |= 0x80u; // day counter carry
+            high |= mbc3_rtc::day_carry;
         }
-        rtc.at(4) = static_cast<u8>(high);
+        rtc.at(rtc_dh) = static_cast<u8>(high);
+    }
+
+    // The 9-bit day counter: DL and bit 0 of DH.
+    [[nodiscard]] unsigned day_counter() const noexcept {
+        return static_cast<unsigned>(rtc.at(rtc_dl)) |
+               ((static_cast<unsigned>(rtc.at(rtc_dh)) & mbc3_rtc::day_bit8) << bits_per_byte);
     }
 
     // Advances a running RTC by whole seconds (catch-up after loading a
@@ -409,30 +527,30 @@ class mbc3 final : public banked_cartridge {
     // until they are back in range (at most about 32 hours of steps); after
     // that the result is computed directly.
     void advance_seconds(std::uint64_t seconds) noexcept {
-        if ((rtc.at(4) & 0x40u) != 0) {
+        if ((rtc.at(rtc_dh) & mbc3_rtc::halt) != 0) {
             return;
         }
-        while (seconds != 0 && (rtc.at(0) > 59 || rtc.at(1) > 59 || rtc.at(2) > 23)) {
+        while (seconds != 0 && (rtc.at(rtc_s) >= seconds_per_minute || rtc.at(rtc_m) >= minutes_per_hour ||
+                                rtc.at(rtc_h) >= hours_per_day)) {
             tick_second();
             --seconds;
         }
-        const unsigned days =
-            static_cast<unsigned>(rtc.at(3)) | ((static_cast<unsigned>(rtc.at(4)) & 1u) << 8u);
-        const unsigned seconds_today = static_cast<unsigned>(rtc.at(0)) +
-                                       (static_cast<unsigned>(rtc.at(1)) * 60u) +
-                                       (static_cast<unsigned>(rtc.at(2)) * 3600u);
-        const std::uint64_t total = seconds_today + seconds;
-        const std::uint64_t next_days = days + (total / 86'400u);
-        const auto next_seconds = static_cast<unsigned>(total % 86'400u);
-        rtc.at(0) = static_cast<u8>(next_seconds % 60);
-        rtc.at(1) = static_cast<u8>((next_seconds / 60) % 60);
-        rtc.at(2) = static_cast<u8>(next_seconds / 3600);
-        rtc.at(3) = static_cast<u8>(next_days & 0xFFu);
-        unsigned high = (static_cast<unsigned>(rtc.at(4)) & 0xC0u) | ((next_days >> 8u) & 1u);
-        if (next_days > 0x1FF) {
-            high |= 0x80u;
+        const rtc_duration time_of_day = std::chrono::seconds{rtc.at(rtc_s)} +
+                                         std::chrono::minutes{rtc.at(rtc_m)} + std::chrono::hours{rtc.at(rtc_h)};
+        const rtc_duration total = time_of_day + rtc_duration{seconds};
+        const auto whole_days = std::chrono::floor<rtc_days>(total);
+        const std::uint64_t next_days = day_counter() + whole_days.count();
+        const std::chrono::hh_mm_ss next_time{std::chrono::duration_cast<std::chrono::seconds>(total - whole_days)};
+        rtc.at(rtc_s) = static_cast<u8>(next_time.seconds().count());
+        rtc.at(rtc_m) = static_cast<u8>(next_time.minutes().count());
+        rtc.at(rtc_h) = static_cast<u8>(next_time.hours().count());
+        rtc.at(rtc_dl) = static_cast<u8>(next_days);
+        unsigned high = (static_cast<unsigned>(rtc.at(rtc_dh)) & (mbc3_rtc::halt | mbc3_rtc::day_carry)) |
+                        static_cast<unsigned>((next_days >> bits_per_byte) & mbc3_rtc::day_bit8);
+        if (next_days > rtc_day_counter_mask) {
+            high |= mbc3_rtc::day_carry;
         }
-        rtc.at(4) = static_cast<u8>(high);
+        rtc.at(rtc_dh) = static_cast<u8>(high);
     }
 
   public:
@@ -451,89 +569,80 @@ class mbc3 final : public banked_cartridge {
         return rom_bank ? rom_bank : 1;
     }
     [[nodiscard]] unsigned current_ram_bank() const noexcept override {
-        if (ram_select > 3) {
+        if (ram_select > mbc3_last_ram_bank) {
             return ram_select; // an RTC register is mapped instead of RAM
         }
-        const auto bank_count = ram.size() / 0x2000;
+        const auto bank_count = ram_bank_count();
         return bank_count > 0 ? static_cast<unsigned>(ram_select % bank_count) : 0;
     }
+    [[nodiscard]] bool rtc_selected() const noexcept {
+        return ram_select >= mbc3_rtc::seconds && ram_select <= mbc3_rtc::day_high;
+    }
+    [[nodiscard]] std::size_t selected_rtc_register() const noexcept {
+        return static_cast<std::size_t>(ram_select - mbc3_rtc::seconds);
+    }
     [[nodiscard]] u8 read(const u16 address) const noexcept override {
-        if (address < 0x4000) {
+        if (address < memory_map::rom_bankn_start) {
             return rom_byte(0, address);
         }
-        if (address < 0x8000) {
-            return rom_byte(rom_bank ? rom_bank : 1, address - 0x4000);
+        if (address < memory_map::rom_end) {
+            return rom_byte(rom_bank ? rom_bank : 1, address - memory_map::rom_bankn_start);
         }
-        if (address >= 0xA000 && address < 0xC000 && ram_enabled) {
-            if (ram_select <= 3) {
-                const auto bank_count = ram.size() / 0x2000;
+        if (in_ext_ram(address) && ram_enabled) {
+            if (ram_select <= mbc3_last_ram_bank) {
+                const auto bank_count = ram_bank_count();
                 const auto bank = bank_count > 0 ? (ram_select % bank_count) : 0;
-                return ram_byte((static_cast<std::size_t>(bank) * 0x2000) + address - 0xA000);
+                return ram_byte(ext_ram_index(bank, address));
             }
-            if (ram_select >= 0x08 && ram_select <= 0x0C) {
+            if (rtc_selected()) {
                 // Reads always see the latched copy (Mealybug mbc3_rtc:
                 // a written value is not readable until the next latch).
-                return latched_rtc.at(ram_select - 0x08);
+                return latched_rtc.at(selected_rtc_register());
             }
         }
-        return 0xFF;
+        return memory_map::open_bus;
     }
     void write(const u16 address, const u8 value) noexcept override {
-        if (address < 0x2000) {
+        if (address < mbc::rom_bank) {
             {
-                ram_enabled = (static_cast<unsigned>(value) & 0x0Fu) == 0x0A;
+                ram_enabled = enables_ram(value);
             }
-        } else if (address < 0x4000) {
+        } else if (address < mbc::ram_bank) {
             {
-                rom_bank = static_cast<unsigned>(value) & 0x7Fu;
+                rom_bank = static_cast<unsigned>(value) & mbc3_rom_bank_mask;
             }
-        } else if (address < 0x6000) {
+        } else if (address < mbc::banking_mode) {
             {
                 ram_select = value;
             }
-        } else if (address < 0x8000) {
+        } else if (address < memory_map::rom_end) {
             if (latch_state == 0 && value == 1) {
                 latched_rtc = rtc;
             }
             latch_state = value;
-        } else if (address >= 0xA000 && address < 0xC000 && ram_enabled) {
-            if (ram_select <= 3) {
-                const auto bank_count = ram.size() / 0x2000;
+        } else if (in_ext_ram(address) && ram_enabled) {
+            if (ram_select <= mbc3_last_ram_bank) {
+                const auto bank_count = ram_bank_count();
                 const auto bank = bank_count > 0 ? (ram_select % bank_count) : 0;
-                set_ram_byte((static_cast<std::size_t>(bank) * 0x2000) + address - 0xA000, value);
-            } else if (ram_select >= 0x08 && ram_select <= 0x0C) {
+                set_ram_byte(ext_ram_index(bank, address), value);
+            } else if (rtc_selected()) {
                 // The registers keep only their implemented bits; values out
                 // of the normal range are stored as written (see
                 // tick_second()). Writing the seconds also restarts the
                 // sub-second divider.
-                switch (ram_select) {
-                case 0x08:
-                    rtc.at(0) = static_cast<u8>(static_cast<unsigned>(value) & 0x3Fu);
+                const auto reg = selected_rtc_register();
+                rtc.at(reg) = static_cast<u8>(static_cast<unsigned>(value) & rtc_register_masks.at(reg));
+                if (reg == rtc_s) {
                     rtc_cycles = 0;
-                    break;
-                case 0x09:
-                    rtc.at(1) = static_cast<u8>(static_cast<unsigned>(value) & 0x3Fu);
-                    break;
-                case 0x0A:
-                    rtc.at(2) = static_cast<u8>(static_cast<unsigned>(value) & 0x1Fu);
-                    break;
-                case 0x0B:
-                    rtc.at(3) = value;
-                    break;
-                case 0x0C:
-                    rtc.at(4) = static_cast<u8>(static_cast<unsigned>(value) & 0xC1u);
-                    break;
-                default:
-                    break;
                 }
             }
         }
     }
     void tick() noexcept override {
-        if ((rtc.at(4) & 0x40u) != 0) {
+        if ((rtc.at(rtc_dh) & mbc3_rtc::halt) != 0) {
             return;
         }
-        if (++rtc_cycles >= 4'194'304) {
+        if (++rtc_cycles >= timing::master_clock_hz) {
             rtc_cycles = 0;
             tick_second();
         }
@@ -554,7 +663,7 @@ class mbc3 final : public banked_cartridge {
                     timestamp.begin());
         std::uint64_t saved = 0;
         for (unsigned i = 0; i < timestamp.size(); ++i) {
-            saved |= static_cast<std::uint64_t>(timestamp.at(i)) << (i * 8);
+            saved |= static_cast<std::uint64_t>(timestamp.at(i)) << (i * bits_per_byte);
         }
         const auto now = wall_seconds();
         if (now > saved) {
@@ -575,7 +684,7 @@ class mbc3 final : public banked_cartridge {
         buffer.insert(buffer.end(), rtc.begin(), rtc.end());
         const auto timestamp = wall_seconds();
         for (unsigned i = 0; i < sizeof(timestamp); ++i) {
-            buffer.push_back(static_cast<u8>(timestamp >> (i * 8)));
+            buffer.push_back(static_cast<u8>(timestamp >> (i * bits_per_byte)));
         }
         save_to_file(path, buffer);
     }
@@ -599,138 +708,128 @@ class mbc5 final : public banked_cartridge {
     [[nodiscard]] unsigned current_rom_bank() const noexcept override {
         return rom_bank;
     }
+    // Rumble cartridges use bit 3 of the RAM bank register for the motor.
+    [[nodiscard]] bool has_rumble() const noexcept {
+        return info.type >= cart_type::mbc5_rumble;
+    }
+    [[nodiscard]] unsigned ram_bank_mask() const noexcept {
+        return has_rumble() ? mbc5_rumble_ram_bank_mask : mbc5_ram_bank_mask;
+    }
     [[nodiscard]] unsigned current_ram_bank() const noexcept override {
-        return ram_bank & (info.type >= 0x1C ? 0x07u : 0x0Fu);
+        return ram_bank & ram_bank_mask();
     }
     [[nodiscard]] u8 read(const u16 address) const noexcept override {
-        if (address < 0x4000) {
+        if (address < memory_map::rom_bankn_start) {
             return rom_byte(0, address);
         }
-        if (address < 0x8000) {
-            return rom_byte(rom_bank, address - 0x4000);
+        if (address < memory_map::rom_end) {
+            return rom_byte(rom_bank, address - memory_map::rom_bankn_start);
         }
-        if (address >= 0xA000 && address < 0xC000 && ram_enabled) {
-            return ram_byte(
-                (static_cast<std::size_t>(static_cast<unsigned>(ram_bank) &
-                                          (info.type >= 0x1C ? 0x07u : 0x0Fu)) *
-                 0x2000) +
-                address - 0xA000);
+        if (in_ext_ram(address) && ram_enabled) {
+            return ram_byte(ext_ram_index(static_cast<unsigned>(ram_bank) & ram_bank_mask(), address));
         }
-        return 0xFF;
+        return memory_map::open_bus;
     }
     void write(const u16 address, const u8 value) noexcept override {
-        if (address < 0x2000) {
+        if (address < mbc::rom_bank) {
             {
-                ram_enabled = (static_cast<unsigned>(value) & 0x0Fu) == 0x0A;
+                ram_enabled = enables_ram(value);
             }
-        } else if (address < 0x3000) {
+        } else if (address < mbc5_rom_bank_high) {
             {
-                rom_bank = (rom_bank & 0x100u) | static_cast<unsigned>(value);
+                rom_bank = (rom_bank & mbc5_rom_bank_bit8) | static_cast<unsigned>(value);
             }
-        } else if (address < 0x4000) {
+        } else if (address < mbc::ram_bank) {
             {
-                rom_bank = (rom_bank & 0xFFu) | ((static_cast<unsigned>(value) & 1u) << 8u);
+                rom_bank = (rom_bank & mbc5_rom_bank_low_mask) | ((static_cast<unsigned>(value) & 1u) << bits_per_byte);
             }
-        } else if (address < 0x6000) {
-            if (info.type >= 0x1C) {
-                rumble_enabled = (static_cast<unsigned>(value) & 0x08u) != 0;
-                ram_bank = static_cast<unsigned>(value) & 0x07u;
+        } else if (address < mbc::banking_mode) {
+            if (has_rumble()) {
+                rumble_enabled = (static_cast<unsigned>(value) & mbc5_rumble_motor) != 0;
+                ram_bank = static_cast<unsigned>(value) & mbc5_rumble_ram_bank_mask;
             } else {
                 {
-                    ram_bank = static_cast<unsigned>(value) & 0x0Fu;
+                    ram_bank = static_cast<unsigned>(value) & mbc5_ram_bank_mask;
                 }
             }
-        } else if (address >= 0xA000 && address < 0xC000 && ram_enabled) {
+        } else if (in_ext_ram(address) && ram_enabled) {
             {
-                set_ram_byte((static_cast<std::size_t>(ram_bank) * 0x2000) + address - 0xA000,
-                             value);
+                set_ram_byte(ext_ram_index(ram_bank, address), value);
             }
         }
     }
 };
 
-std::unique_ptr<cartridge_t> make_cartridge(std::vector<cartridge_t::u8> rom) {
-    if (rom.size() < 0x150) {
+std::unique_ptr<cartridge_t> make_cartridge(std::vector<u8> rom) {
+    if (rom.size() < cart_header::end) {
         throw std::runtime_error("cartridge ROM is too small");
     }
     cartridge_t::header metadata;
-    for (std::size_t i = 0x134; i < 0x144 && rom.at(i); ++i) {
+    for (std::size_t i = cart_header::title; i < cart_header::title_end && rom.at(i); ++i) {
         metadata.title += static_cast<char>(rom.at(i));
     }
-    metadata.type = rom.at(0x147);
-    // 0x80 supports both DMG and CGB; only 0xC0 requires CGB hardware.
-    metadata.cgb_only = rom.at(0x143) == 0xC0;
-    metadata.rom_size = decode_rom_size(rom.at(0x148));
-    metadata.ram_size = decode_ram_size(rom.at(0x149));
-    cartridge_t::u8 header_checksum = 0;
-    for (std::size_t address = 0x134; address <= 0x14C; ++address) {
-        header_checksum = static_cast<cartridge_t::u8>(header_checksum - rom.at(address) - 1);
+    metadata.type = rom.at(cart_header::cartridge_type);
+    // cart_header::cgb_flag_compatible supports both DMG and CGB; only
+    // cart_header::cgb_flag_only requires CGB hardware.
+    metadata.cgb_only = rom.at(cart_header::cgb_flag) == cart_header::cgb_flag_only;
+    metadata.rom_size = decode_rom_size(rom.at(cart_header::rom_size));
+    metadata.ram_size = decode_ram_size(rom.at(cart_header::ram_size));
+    u8 header_checksum = 0;
+    for (std::size_t address = cart_header::checksum_start; address < cart_header::header_checksum; ++address) {
+        header_checksum = static_cast<u8>(header_checksum - rom.at(address) - 1);
     }
-    metadata.header_checksum_valid = header_checksum == rom.at(0x14D);
+    metadata.header_checksum_valid = header_checksum == rom.at(cart_header::header_checksum);
+    // The global checksum is stored big-endian and excludes its own two bytes.
+    const std::size_t global_checksum_low = cart_header::global_checksum + 1u;
     std::uint16_t global_checksum = 0;
     for (std::size_t address = 0; address < rom.size(); ++address) {
-        if (address == 0x14E || address == 0x14F) {
+        if (address == cart_header::global_checksum || address == global_checksum_low) {
             continue;
         }
         global_checksum = static_cast<std::uint16_t>(global_checksum + rom.at(address));
     }
     metadata.global_checksum_valid =
-        global_checksum == static_cast<std::uint16_t>((static_cast<unsigned>(rom.at(0x14E)) << 8u) |
-                                                      static_cast<unsigned>(rom.at(0x14F)));
+        global_checksum ==
+        static_cast<std::uint16_t>((static_cast<unsigned>(rom.at(cart_header::global_checksum)) << bits_per_byte) |
+                                   static_cast<unsigned>(rom.at(global_checksum_low)));
     metadata.rom_size_valid = rom.size() >= metadata.rom_size;
-    if (metadata.type == 0x05 || metadata.type == 0x06) {
-        metadata.ram_size = 512;
+    const auto* type = std::ranges::find(cartridge_types, metadata.type, &cartridge_type::code);
+    if (type == cartridge_types.end()) {
+        throw std::runtime_error("unsupported cartridge type");
     }
-    const bool type_has_ram =
-        (metadata.type == 0x02 || metadata.type == 0x03 || metadata.type == 0x08 ||
-         metadata.type == 0x09 || metadata.type == 0x0C || metadata.type == 0x0D ||
-         metadata.type == 0x10 || metadata.type == 0x12 || metadata.type == 0x13 ||
-         metadata.type == 0x1A || metadata.type == 0x1B || metadata.type == 0x1D ||
-         metadata.type == 0x1E || metadata.type == 0xFF);
-    if (type_has_ram && metadata.ram_size == 0) {
-        metadata.ram_size = 0x2000;
+    if (type->kind == mapper::mbc2) {
+        metadata.ram_size = mbc::mbc2_ram_size;
     }
-
-    metadata.battery = metadata.type == 0x03 || metadata.type == 0x06 || metadata.type == 0x09 ||
-                       metadata.type == 0x0D || metadata.type == 0x0F || metadata.type == 0x10 ||
-                       metadata.type == 0x13 || metadata.type == 0x1B || metadata.type == 0x1E;
-    switch (metadata.type) {
-    case 0x00:
-    case 0x08:
-    case 0x09:
+    if (type->ram && metadata.ram_size == 0) {
+        metadata.ram_size = memory_map::ext_ram_bank_size;
+    }
+    metadata.battery = type->battery;
+    switch (type->kind) {
+    case mapper::none:
         return std::make_unique<rom_only>(std::move(rom), metadata);
-    case 0x01:
-    case 0x02:
-    case 0x03: {
+    case mapper::mbc1: {
+        // An MBC1M multicart holds four 256 KiB games, each with its own
+        // header: it is detected by the Nintendo logo repeating at the
+        // start of the second and third game.
         bool multicart = false;
-        if (rom.size() >= 0x100000 && rom.size() >= 0x40134) {
+        if (rom.size() >= mbc1m_rom_size) {
             const auto same_logo = [&](const std::size_t base) {
-                return std::equal(rom.begin() + 0x0104, rom.begin() + 0x0134,
-                                  rom.begin() + static_cast<std::ptrdiff_t>(base + 0x0104));
+                return std::equal(rom.begin() + cart_header::logo, rom.begin() + cart_header::logo_end,
+                                  rom.begin() + static_cast<std::ptrdiff_t>(base + cart_header::logo));
             };
-            multicart = same_logo(0x40000) && (rom.size() < 0x80134 || same_logo(0x80000));
+            multicart = same_logo(mbc1m_game_size) &&
+                        (rom.size() < (2 * mbc1m_game_size) + cart_header::logo_end || same_logo(2 * mbc1m_game_size));
         }
         return std::make_unique<mbc1>(std::move(rom), metadata, multicart);
     }
-    case 0x05:
-    case 0x06:
+    case mapper::mbc2:
         return std::make_unique<mbc2>(std::move(rom), metadata);
-    case 0x0F:
-    case 0x10:
-    case 0x11:
-    case 0x12:
-    case 0x13:
+    case mapper::mbc3:
         return std::make_unique<mbc3>(std::move(rom), metadata);
-    case 0x19:
-    case 0x1A:
-    case 0x1B:
-    case 0x1C:
-    case 0x1D:
-    case 0x1E:
+    case mapper::mbc5:
         return std::make_unique<mbc5>(std::move(rom), metadata);
-    default:
-        throw std::runtime_error("unsupported cartridge type");
     }
+    throw std::runtime_error("unsupported cartridge type");
 }
 } // namespace
 

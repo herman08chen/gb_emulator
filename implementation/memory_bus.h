@@ -2,16 +2,20 @@
 #define GB_EMULATOR_MEMORY_BUS_H
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "bit_util.h"
 #include "apu.h"
 #include "cartridge.h"
+#include "hardware.h"
 
 namespace gb {
 // The console the emulator models. A CGB runs cartridges that advertise CGB
@@ -52,16 +56,19 @@ class memory_bus_t {
     [[nodiscard]] bool boot_rom_enabled() const noexcept {
         return boot_enabled;
     }
-    [[nodiscard]] u8 read(u16 address) const noexcept;
+    // Not const: a read during OAM scan triggers the DMG OAM corruption bug.
+    [[nodiscard]] u8 read(u16 address) noexcept;
     void write(u16 address, u8 value) noexcept;
-    [[nodiscard]] u16 read_u16(u16 address) const noexcept;
+    [[nodiscard]] u16 read_u16(u16 address) noexcept;
     void write_u16(u16 address, u16 value) noexcept;
     // Advance the shared hardware clock by the requested number of T-cycles.
     // Advance all bus-clocked peripherals by the requested T-cycles.
     void tick(unsigned cycles = 1);
     // Reports the PPU state to the bus. `oam_scan_row` is the row of OAM the
-    // PPU is currently scanning (0-19) or 0xFF when it is not scanning OAM.
-    void set_ppu_state(u8 mode, bool lcd_enabled, unsigned oam_scan_row = 0xFF) noexcept;
+    // PPU is currently scanning (0-19) or no_oam_scan_row (0xFF) when it is
+    // not scanning OAM.
+    static constexpr unsigned no_oam_scan_row = 0xFF;
+    void set_ppu_state(u8 mode, bool lcd_enabled, unsigned oam_scan_row = no_oam_scan_row) noexcept;
     // OAM/VRAM write blocking reported by the PPU. DMG hardware blocks writes
     // during slightly different windows than reads.
     void set_ppu_write_blocking(bool oam_blocked, bool vram_blocked) noexcept;
@@ -117,10 +124,10 @@ class memory_bus_t {
     [[nodiscard]] u8 read_unrestricted(u16 address) const noexcept;
     void set_button(button key, bool pressed) noexcept;
     [[nodiscard]] bool dma_active() const noexcept {
-        return dma_index_ < 0xA0;
+        return dma_index_ < memory_map::oam_size;
     }
     [[nodiscard]] u8 interrupt_flags() const noexcept {
-        return io_[0x0F] & 0x1F;
+        return static_cast<u8>(std::get<io::offset(io::if_)>(io_) & irq::all);
     }
     [[nodiscard]] u8 interrupt_enable() const noexcept {
         return interrupt_enable_;
@@ -166,7 +173,7 @@ class memory_bus_t {
         return cartridge_.get();
     }
     [[nodiscard]] u8 debug_read_cartridge_ram(const std::size_t offset) const noexcept {
-        return cartridge_ ? cartridge_->debug_read_ram(offset) : 0xFF;
+        return cartridge_ ? cartridge_->debug_read_ram(offset) : memory_map::open_bus;
     }
     [[nodiscard]] bool cgb_only_cartridge() const noexcept {
         return cartridge_ != nullptr && cartridge_->metadata().cgb_only;
@@ -176,21 +183,21 @@ class memory_bus_t {
     static constexpr unsigned key0_dmg_compat = 0x04;
     static constexpr unsigned key0_compat_bits = 0x0C;
     static constexpr std::size_t vram_bank_size = 0x2000;
-    static constexpr std::size_t cram_size = 64;
+    static constexpr std::size_t cram_size = std::size_t{cgb_palette::count} * cgb_palette::bytes;
 
     // PPU view of VRAM: `offset` is relative to 0x8000 (0-0x1FFF). Bank 1
     // exists only on CGB hardware.
     [[nodiscard]] u8 vram_byte(const unsigned bank, const u16 offset) const noexcept {
-        return vram_[((bank & 1u) * vram_bank_size) + (offset & 0x1FFFu)];
+        return vram_.at(((bank & 1u) * vram_bank_size) + (offset % vram_bank_size));
     }
     // RGB555 colour `color` (0-3) of CGB palette `palette` (0-7) in
     // background (`object` = false) or object colour RAM. Bit 15 is ignored
     // by the hardware and cleared here.
     [[nodiscard]] u16 cram_color(const bool object, const unsigned palette, const unsigned color) const noexcept {
         const auto& ram = object ? obj_cram_ : bg_cram_;
-        const std::size_t index = (((palette & 7u) * 4u) + (color & 3u)) * 2u;
-        return static_cast<u16>((static_cast<unsigned>(ram[index]) |
-                                 (static_cast<unsigned>(ram[index + 1]) << 8u)) & 0x7FFFu);
+        const std::size_t index = (std::size_t{palette % cgb_palette::count} * cgb_palette::bytes) +
+                                  (std::size_t{color % cgb_palette::colors} * cgb_palette::bytes_per_color);
+        return static_cast<u16>(make_u16(ram.at(index + 1), ram.at(index)) & rgb555_mask);
     }
     // Object priority mode (OPRI bit 0): 0 = by OAM index (CGB), 1 = by X
     // coordinate (DMG). Always 1 on DMG hardware.
@@ -325,6 +332,14 @@ class memory_bus_t {
     static constexpr unsigned hdma_hblank_request_dots = 2;
 
   private:
+    // Bit 15 of a palette RAM colour is unused (Pan Docs, "LCD Color
+    // Palettes (CGB only)").
+    static constexpr unsigned rgb555_mask = 0x7FFF;
+    // Eight 4 KiB WRAM banks; bank 0 is fixed at C000-CFFF.
+    static constexpr std::size_t wram_banks = 8;
+    // P1 button lines are active low: all eight buttons released.
+    static constexpr u8 joypad_released = 0xFF;
+
     void load_post_boot_cgb_state() noexcept;
     [[nodiscard]] bool cgb_registers_enabled() const noexcept;
     [[nodiscard]] u8 read_cgb_io(u16 address) const noexcept;
@@ -347,7 +362,7 @@ class memory_bus_t {
     u8 vram_bank_{};
     unsigned wram_bank_{1};
     u8 svbk_{};                       // SVBK as written (bits 0-2)
-    std::array<u8, 0x60> cgb_fea0_{}; // FEA0-FEFF RAM on CGB-D
+    std::array<u8, memory_map::unusable_end - memory_map::unusable_start> cgb_fea0_{}; // FEA0-FEFF RAM on CGB-D
     u8 opri_{};
     u8 bcps_{};
     u8 ocps_{};
@@ -358,7 +373,7 @@ class memory_bus_t {
     // VRAM DMA (HDMA1-HDMA5). Addresses are the internal counters.
     u16 hdma_source_{};
     u16 hdma_dest_{};
-    u8 hdma_length_{0x7F}; // remaining blocks - 1 (bits 0-6)
+    u8 hdma_length_{hdma5::length_mask}; // remaining blocks - 1 (bits 0-6)
     bool hdma_hblank_mode_{};
     bool hdma_active_{};   // an HBlank DMA is armed or a GDMA is running
     // A transfer is requested (GDMA started, or HBlank reached) and runs at
@@ -374,15 +389,15 @@ class memory_bus_t {
     bool hdma_gdma_continue_{}; // unused, kept for the state layout
     std::unique_ptr<cartridge_t> cartridge_;
     apu_t apu_;
-    std::array<u8, 0x8000> test_rom_{};
+    std::array<u8, memory_map::rom_end> test_rom_{};
     std::vector<u8> boot_rom_;
     // Two 8 KiB VRAM banks (bank 1 only reachable on CGB hardware) and eight
     // 4 KiB WRAM banks (banks 2-7 only reachable in CGB mode).
     std::array<u8, 2 * vram_bank_size> vram_{};
-    std::array<u8, 0x8000> wram_{};
-    std::array<u8, 0xA0> oam_{};
-    std::array<u8, 0x80> io_{};
-    std::array<u8, 0x7F> hram_{};
+    std::array<u8, wram_banks * memory_map::wram_bank_size> wram_{};
+    std::array<u8, memory_map::oam_size> oam_{};
+    std::array<u8, memory_map::io_end - memory_map::io_start> io_{};
+    std::array<u8, memory_map::hram_size> hram_{};
     u8 interrupt_enable_{};
     bool boot_enabled{};
     u16 divider_{};
@@ -390,16 +405,16 @@ class memory_bus_t {
     bool timer_reloaded_this_cycle_{};
     u16 dma_source_{};
     u16 dma_pending_source_{};
-    u16 dma_index_{0xA0};
+    u16 dma_index_{memory_map::oam_size};
     unsigned dma_phase_{};
     u8 dma_startup_delay_{};
     bool dma_pending_{};
     bool serial_active_{};
     u16 serial_cycles_{};
     u8 serial_bits_{};
-    u8 joypad_state_{0xFF};
+    u8 joypad_state_{joypad_released};
     u8 ppu_mode_{};
-    unsigned oam_scan_row_{0xFF};
+    unsigned oam_scan_row_{no_oam_scan_row};
     bool lcd_enabled_{};
     bool oam_write_blocked_{};
     bool vram_write_blocked_{};
@@ -410,7 +425,7 @@ class memory_bus_t {
     std::function<void(char)> serial_output_callback_;
     std::function<void(u16 address, u8 value, bool write)> access_observer_;
 
-    [[nodiscard]] u8 read_memory(u16 address) const noexcept;
+    [[nodiscard]] u8 read_memory(u16 address) noexcept;
     void write_memory(u16 address, u8 value) noexcept;
     [[nodiscard]] u8 read_io(u16 address) const noexcept;
     void write_io(u16 address, u8 value) noexcept;

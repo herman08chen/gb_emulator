@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "hardware.h"
 #include "save_state.h"
 
 namespace gb {
@@ -34,7 +35,7 @@ class cartridge_t {
     [[nodiscard]] virtual const header& metadata() const noexcept = 0;
     [[nodiscard]] virtual u8 debug_read_ram(std::size_t offset) const noexcept {
         (void)offset;
-        return 0xFF;
+        return memory_map::open_bus;
     }
     // Debugger display: 16KB ROM bank currently mapped at 0x4000-0x7FFF.
     [[nodiscard]] virtual unsigned current_rom_bank() const noexcept {

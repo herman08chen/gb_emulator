@@ -30,7 +30,7 @@ Use `GB_ENABLE_CLANG_TIDY=OFF` for performance-focused builds (clang-tidy is a d
 |---|---|---|
 | Link-Time Optimization | enabled when supported | IPO/LTO link flags from CMake. |
 | Cross-TU IPO | enabled when supported | CMake IPO support. |
-| Dead-section elimination | enabled (GNU/Clang, non-Debug) | `-Wl,--gc-sections` with `-ffunction-sections -fdata-sections`. |
+| Dead-section elimination | enabled (GCC, non-Debug) | `-Wl,--gc-sections` with `-ffunction-sections -fdata-sections`. |
 | Identical Code Folding (ICF) | **probed, enabled only if supported** | `-Wl,--icf=safe` probe; added only on success. **Not supported** by bfd `/usr/bin/ld` in the verified environment (linker rejects `--icf=safe`). Supported by some `gold`/`lld` setups. |
 | Fast/optimized linker selection | **optional, not required** | `GB_PREFER_FAST_LINKER=ON` prefers `mold`/`lld` when the compiler accepts `-fuse-ld=...`. None detected in verified environment; falls back to system linker. |
 | Optimized release linking | enabled | Release flags + LTO + gc-sections. |
@@ -48,7 +48,7 @@ Status: `IPO/LTO enabled for optimized configurations`.
 
 **Actual compile command (from `compile_commands.json`):**
 ```text
-/usr/bin/g++-15 -I.../implementation -O3 -DNDEBUG -std=c++20 -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -ffunction-sections -fdata-sections -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -o .../emulator.cpp.o -c .../emulator.cpp
+/usr/bin/g++-15 -I.../implementation -O3 -DNDEBUG -std=c++26 -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -ffunction-sections -fdata-sections -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -o .../emulator.cpp.o -c .../emulator.cpp
 ```
 
 **Actual link command (`CMakeFiles/gb_emulator.dir/link.txt`):**

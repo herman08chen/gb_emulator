@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "hardware.h"
 #include "save_state.h"
 
 namespace gb {
@@ -129,8 +130,8 @@ class ppu_t {
     [[nodiscard]] unsigned dot() const noexcept {
         return dot_;
     }
-    // Row of OAM that the PPU is currently scanning (0-19), or 0xFF when the
-    // PPU is not scanning OAM. The DMG OAM corruption bug depends on the row
+    // Row of OAM that the PPU is currently scanning (0-19), or no_oam_scan_row
+    // (0xFF) when the PPU is not scanning OAM. The DMG OAM corruption bug depends on the row
     // that is being read when the CPU accesses the bus.
     [[nodiscard]] unsigned oam_scan_row() const noexcept {
         return oam_scan_row_;
@@ -143,8 +144,8 @@ class ppu_t {
     }
 
     // --- Hardware timing constants (dots) -----------------------------------
-    static constexpr unsigned dots_per_line = 456;
-    static constexpr unsigned lines_per_frame = 154;
+    static constexpr unsigned dots_per_line = timing::dots_per_line;
+    static constexpr unsigned lines_per_frame = timing::lines_per_frame;
     static constexpr unsigned first_vblank_line = 144;
     // Line dot of line 144 at which the VBlank interrupt is requested and the
     // mode 1 STAT source becomes active.
@@ -158,7 +159,8 @@ class ppu_t {
     // The OAM scan reads one OAM entry every two dots, 40 entries in 80 dots.
     static constexpr unsigned oam_scan_end = 80;
     static constexpr unsigned oam_scan_first_entry_dot = 3;
-    static constexpr unsigned oam_entries = 40;
+    static constexpr unsigned oam_entries = oam_entry::count;
+    static constexpr unsigned no_oam_scan_row = 0xFF;
     static constexpr unsigned max_objects_per_line = 10;
     // Line dot from which STAT reports mode 3.
     static constexpr unsigned mode3_start = 84;
@@ -236,6 +238,7 @@ class ppu_t {
     // that the mixer needs: bits 0-1 colour, bits 2-4 CGB palette, bit 7 the
     // BG-to-OBJ priority attribute. Outside CGB mode only bits 0-1 are used.
     static constexpr u8 bg_color_mask = 0x03;
+    static constexpr unsigned bg_palette_shift = 2;
     static constexpr u8 bg_priority_bit = 0x80;
     // Background/window tile fetcher steps. Each VRAM read takes two dots:
     // the address is formed on the first dot and the data read on the second.
@@ -251,7 +254,11 @@ class ppu_t {
         bool settle; // second dot of a DMG palette/LCDC access conflict
     };
 
-    memory_bus_t& bus_;
+    // Non-owning; never null (see cpu_t::bus_).
+    memory_bus_t* bus_;
+    [[nodiscard]] memory_bus_t& bus() const noexcept {
+        return *bus_;
+    }
     framebuffer front_{};
     framebuffer back_{};
     color_framebuffer front_rgb_{};
@@ -277,7 +284,10 @@ class ppu_t {
     u8 wy_{};
     u8 wx_{};
     bool wx_just_changed_{};
-    std::array<pending_write, 16> pending_{};
+    // Capacity for register writes waiting out their latency, including the
+    // second stages (DMG settle dot, CGB OBJ size) that they schedule.
+    static constexpr std::size_t max_pending_writes = 16;
+    std::array<pending_write, max_pending_writes> pending_{};
     std::size_t pending_count_{};
 
     // --- Line/frame timing --------------------------------------------------
@@ -289,7 +299,7 @@ class ppu_t {
     bool skip_frame_{};    // the current frame is not displayed
     unsigned mode3_end_{}; // line dot at which mode 0 starts (dot_ < end: mode 3)
     unsigned last_mode3_length_{};
-    unsigned oam_scan_row_{0xFF};
+    unsigned oam_scan_row_{no_oam_scan_row};
 
     // --- STAT ---------------------------------------------------------------
     bool stat_line_{};
@@ -306,11 +316,11 @@ class ppu_t {
         bool transferring;
         int position;   // pixel position (negative: junk / fine scroll)
         unsigned lcd_x; // next LCD column written
-        std::array<u8, 8> bg_fifo; // packed, see bg_color_mask
+        std::array<u8, tiles::size_px> bg_fifo; // packed, see bg_color_mask
         unsigned bg_fifo_size;
         unsigned bg_fifo_head;
         bool insert_bg_pixel;
-        std::array<object_pixel, 8> obj_fifo;
+        std::array<object_pixel, tiles::size_px> obj_fifo;
         unsigned obj_fifo_size;
         fetch_step fetcher;
         u16 fetch_address;
@@ -345,7 +355,7 @@ class ppu_t {
 
     // --- Helpers ------------------------------------------------------------
     [[nodiscard]] u8 vram(unsigned bank, u16 address) const noexcept;
-    void write_pixel(unsigned x, u8 bg_pixel, const object_pixel& obj, unsigned lcdc) noexcept;
+    void write_pixel(unsigned x, u8 bg_pixel, const object_pixel& obj, unsigned control) noexcept;
     [[nodiscard]] u8 oam(unsigned offset) const noexcept;
     void load_registers() noexcept;
     void receive_register_writes() noexcept;

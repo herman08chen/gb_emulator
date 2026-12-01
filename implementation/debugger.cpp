@@ -1,6 +1,7 @@
 #include "debugger.h"
 
 #include "emulator.h"
+#include "hardware.h"
 
 #include <algorithm>
 #include <utility>
@@ -22,14 +23,10 @@ debugger_t::log_entry debugger_t::capture(const std::uint16_t pc) const {
     entry.bytes = decoded.bytes;
     entry.length = decoded.length;
     entry.text = decoded.text;
-    entry.af = static_cast<std::uint16_t>((static_cast<unsigned>(cpu.a) << 8u) |
-                                          static_cast<unsigned>(cpu.f));
-    entry.bc = static_cast<std::uint16_t>((static_cast<unsigned>(cpu.b) << 8u) |
-                                          static_cast<unsigned>(cpu.c));
-    entry.de = static_cast<std::uint16_t>((static_cast<unsigned>(cpu.d) << 8u) |
-                                          static_cast<unsigned>(cpu.e));
-    entry.hl = static_cast<std::uint16_t>((static_cast<unsigned>(cpu.h) << 8u) |
-                                          static_cast<unsigned>(cpu.l));
+    entry.af = make_u16(cpu.a, cpu.f);
+    entry.bc = make_u16(cpu.b, cpu.c);
+    entry.de = make_u16(cpu.d, cpu.e);
+    entry.hl = make_u16(cpu.h, cpu.l);
     entry.sp = cpu.sp;
     return entry;
 }
@@ -47,7 +44,7 @@ void debugger_t::step() {
     // Normal instructions retire within a few dozen cycles. A halted/stopped
     // CPU retires nothing, so bound the wait to two frames of emulated time
     // (enough to wake on any interrupt) instead of a full second.
-    constexpr std::uint64_t halted_wait_cycles = 70224ULL * 2ULL;
+    constexpr std::uint64_t halted_wait_cycles = std::uint64_t{timing::dots_per_frame} * 2u;
     emulator_.run_instruction(halted_wait_cycles);
     record(std::move(entry));
     // The single step already moved past any breakpoint at the old PC.
@@ -123,20 +120,16 @@ debugger_t::cpu_state debugger_t::cpu() const {
     out.e = snapshot.e;
     out.h = snapshot.h;
     out.l = snapshot.l;
-    out.af = static_cast<std::uint16_t>((static_cast<unsigned>(snapshot.a) << 8u) |
-                                        static_cast<unsigned>(snapshot.f));
-    out.bc = static_cast<std::uint16_t>((static_cast<unsigned>(snapshot.b) << 8u) |
-                                        static_cast<unsigned>(snapshot.c));
-    out.de = static_cast<std::uint16_t>((static_cast<unsigned>(snapshot.d) << 8u) |
-                                        static_cast<unsigned>(snapshot.e));
-    out.hl = static_cast<std::uint16_t>((static_cast<unsigned>(snapshot.h) << 8u) |
-                                        static_cast<unsigned>(snapshot.l));
+    out.af = make_u16(snapshot.a, snapshot.f);
+    out.bc = make_u16(snapshot.b, snapshot.c);
+    out.de = make_u16(snapshot.d, snapshot.e);
+    out.hl = make_u16(snapshot.h, snapshot.l);
     out.pc = snapshot.pc;
     out.sp = snapshot.sp;
-    out.zero = (snapshot.f & 0x80u) != 0;
-    out.subtract = (snapshot.f & 0x40u) != 0;
-    out.half_carry = (snapshot.f & 0x20u) != 0;
-    out.carry = (snapshot.f & 0x10u) != 0;
+    out.zero = (snapshot.f & cpu_flag::z) != 0;
+    out.subtract = (snapshot.f & cpu_flag::n) != 0;
+    out.half_carry = (snapshot.f & cpu_flag::h) != 0;
+    out.carry = (snapshot.f & cpu_flag::c) != 0;
     out.ime = snapshot.ime;
     out.halted = snapshot.halted;
     out.stopped = snapshot.stopped;
@@ -146,14 +139,14 @@ debugger_t::cpu_state debugger_t::cpu() const {
 debugger_t::hardware_state debugger_t::state() const {
     const auto& bus = emulator_.bus();
     hardware_state out;
-    out.ly = bus.read(0xFF44);
-    out.lyc = bus.read(0xFF45);
+    out.ly = bus.read_unrestricted(io::ly);
+    out.lyc = bus.read_unrestricted(io::lyc);
     out.ppu_mode = bus.ppu_mode();
     out.ppu_dot = emulator_.ppu().dot();
-    out.lcdc = bus.read(0xFF40);
-    out.stat = bus.read(0xFF41);
-    out.div = bus.read(0xFF04);
-    out.tima = bus.read(0xFF05);
+    out.lcdc = bus.read_unrestricted(io::lcdc);
+    out.stat = bus.read_unrestricted(io::stat);
+    out.div = bus.read_unrestricted(io::div);
+    out.tima = bus.read_unrestricted(io::tima);
     out.if_ = bus.interrupt_flags();
     out.ie = bus.interrupt_enable();
     const auto* cartridge = bus.cartridge();

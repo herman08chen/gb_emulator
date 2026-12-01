@@ -92,11 +92,11 @@ class state_io {
             if (size > input_.size() - position_) {
                 throw std::runtime_error("save state is truncated");
             }
-            std::memcpy(item, input_.data() + position_, size);
+            std::memcpy(item, std::span(input_).subspan(position_, size).data(), size);
             position_ += size;
         } else {
-            const auto* begin = static_cast<const u8*>(item);
-            output_.insert(output_.end(), begin, begin + size);
+            const std::span bytes(static_cast<const u8*>(item), size);
+            output_.insert(output_.end(), bytes.begin(), bytes.end());
         }
     }
 

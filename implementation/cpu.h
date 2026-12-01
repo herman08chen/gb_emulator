@@ -4,12 +4,17 @@
 
 #ifndef GB_EMULATOR_CPU_H
 #define GB_EMULATOR_CPU_H
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 #include "cpu_timing.h"
+#include "hardware.h"
 
 #include "memory_bus.h"
 #include "operands.h"
@@ -35,22 +40,15 @@ class cpu_t {
 
     enum class reset_mode { post_boot, boot_rom };
 
-    explicit cpu_t(memory_bus_t& memory_bus) noexcept : bus(memory_bus) {
+    explicit cpu_t(memory_bus_t& memory_bus) noexcept : bus_(&memory_bus) {
         reset();
     }
 
     void reset(const reset_mode mode = reset_mode::post_boot) noexcept {
         if (mode == reset_mode::post_boot) {
-            a = 0x01;
-            f = 0xB0;
-            b = 0x00;
-            c = 0x13;
-            d = 0x00;
-            e = 0xD8;
-            h = 0x01;
-            l = 0x4D;
-            sp = 0xFFFE;
-            pc = 0x0100;
+            load_registers(dmg_post_boot_registers);
+            sp = post_boot_sp;
+            pc = cart_header::entry_point;
         } else {
             a = b = c = d = e = f = h = l = 0;
             sp = 0;
@@ -79,7 +77,7 @@ class cpu_t {
         if (pending_idu_access_ != 0) {
             // The increment/decrement unit access of the previous instruction
             // reaches the bus in this machine cycle.
-            bus.oam_bug_idu(pending_idu_access_);
+            bus().oam_bug_idu(pending_idu_access_);
             pending_idu_access_ = 0;
         }
         if (interrupt_active_) {
@@ -87,7 +85,7 @@ class cpu_t {
                 // The implied decrement of the stack pointer drives the
                 // address bus in the cycle before the first push. The DMG OAM
                 // corruption bug depends on that access.
-                bus.oam_bug_idu(sp);
+                bus().oam_bug_idu(sp);
             } else if (interrupt_stage_ == 3) {
                 // The upper PC byte is pushed first. On real hardware IE and
                 // IF are re-sampled after this write, so a push that
@@ -96,28 +94,28 @@ class cpu_t {
                 --sp;
                 // The write shares its machine cycle with the second
                 // decrement of the stack pointer.
-                bus.oam_bug_write(sp, static_cast<u8>(pc >> 8));
+                bus().oam_bug_write(sp, high_byte(pc));
                 const u8 pending =
-                    static_cast<u8>(bus.interrupt_flags() & bus.interrupt_enable());
+                    static_cast<u8>(bus().interrupt_flags() & bus().interrupt_enable());
                 if (pending == 0) {
                     // Cancelled dispatch: IF stays untouched and PC is set to
                     // 0x0000 in stage 4. The lower-byte push still happens and
                     // the remaining dispatch cycles are still consumed.
                     interrupt_cancelled_ = true;
                 } else {
-                    u8 m = 0x01;
-                    u16 v = 0x0040;
+                    u8 m = irq::vblank;
+                    u16 v = irq::vblank_vector;
                     while ((pending & m) == 0) {
-                        m = static_cast<u8>(m << 1);
-                        v += 8;
+                        m = static_cast<u8>(m << 1u);
+                        v += irq::vector_spacing;
                     }
                     interrupt_vector_ = v;
                     interrupt_mask_ = m;
-                    bus.write(0xFF0F, static_cast<u8>(bus.interrupt_flags() & ~interrupt_mask_));
+                    bus().write(io::if_, static_cast<u8>(bus().interrupt_flags() & ~unsigned{interrupt_mask_}));
                 }
             } else if (interrupt_stage_ == 4) {
                 --sp;
-                bus.write(sp, static_cast<u8>(pc));
+                bus().write(sp, static_cast<u8>(pc));
                 // A cancelled dispatch resumes at 0x0000, not at the vector.
                 pc = interrupt_cancelled_ ? 0x0000 : interrupt_vector_;
             }
@@ -125,8 +123,9 @@ class cpu_t {
             if (cycles_until_next_op != 0) {
                 cycles_until_next_op--;
             }
-            if (cycles_until_next_op == 0)
+            if (cycles_until_next_op == 0) {
                 interrupt_active_ = false;
+            }
             return;
         }
         if (micro_instruction_active_) {
@@ -145,8 +144,9 @@ class cpu_t {
             return;
         }
         if (stopped) {
-            if ((bus.interrupt_flags() & 0x10u) == 0)
+            if ((bus().interrupt_flags() & irq::joypad) == 0) {
                 return;
+            }
             stopped = false;
         }
         if (halted) {
@@ -154,15 +154,15 @@ class cpu_t {
             // wake-up two T-cycles into the machine cycle (see
             // latch_halt_wakeup()); without a latched sample (standalone CPU
             // use) the lines are read now.
-            const u8 if_reg = halt_sampled ? halt_sample_if_ : bus.interrupt_flags();
-            const u8 ie_reg = halt_sampled ? halt_sample_ie_ : bus.interrupt_enable();
+            const u8 if_reg = halt_sampled ? halt_sample_if_ : bus().interrupt_flags();
+            const u8 ie_reg = halt_sampled ? halt_sample_ie_ : bus().interrupt_enable();
             // HALT ends as soon as an enabled interrupt is requested
             // (IE & IF != 0), whatever IME is; with IME=1 it is then
             // serviced, with IME=0 execution simply continues. A request
             // whose IE bit is clear does not wake the CPU (Pan Docs "HALT";
             // Mooneye madness/mgb_oam_dma_halt_sprites halts with IE=0 and
             // relies on staying halted).
-            const bool wake = (if_reg & ie_reg & 0x1Fu) != 0;
+            const bool wake = (unsigned{if_reg} & ie_reg & irq::all) != 0;
             if (wake) {
                 halted = false;
             } else {
@@ -170,14 +170,14 @@ class cpu_t {
             }
         }
         const u8 pending =
-            static_cast<u8>(bus.interrupt_flags() & bus.interrupt_enable());
+            static_cast<u8>(bus().interrupt_flags() & bus().interrupt_enable());
         if (pending != 0 && ime) {
             service_interrupt(pending);
             return;
         }
-        const u8 opcode = bus.read(pc);
+        const u8 opcode = bus().read(pc);
         // A pending VRAM DMA runs between the opcode fetch and the execution.
-        bus.cpu_opcode_fetched();
+        bus().cpu_opcode_fetched();
         if (begin_cycle_visible_instruction(opcode)) {
             return;
         }
@@ -200,30 +200,22 @@ class cpu_t {
     // SameBoy's SM83 core and required by the Mooneye PPU interrupt tests
     // together with the Mealybug Tearoom mode 3 tests).
     void latch_halt_wakeup() noexcept {
-        halt_sample_if_ = bus.interrupt_flags();
-        halt_sample_ie_ = bus.interrupt_enable();
+        halt_sample_if_ = bus().interrupt_flags();
+        halt_sample_ie_ = bus().interrupt_enable();
         halt_sample_valid_ = true;
     }
 
     // Register values the CGB boot ROM leaves behind (Pan Docs, "Power Up
     // Sequence"): A = $11 identifies a CGB to the cartridge.
     void load_cgb_post_boot_registers(const bool compatibility_mode, const u8 title_checksum) noexcept {
-        a = 0x11;
-        f = 0x80;
-        c = 0x00;
         if (compatibility_mode) {
-            b = title_checksum;
-            d = 0x00;
-            e = 0x08;
-            const bool logo_map = title_checksum == 0x43 || title_checksum == 0x58;
-            h = logo_map ? 0x99 : 0x00;
-            l = logo_map ? 0x1A : 0x7C;
+            // B holds the title checksum, and HL depends on it.
+            const bool logo_map = std::ranges::contains(cgb_logo_map_title_checksums, title_checksum);
+            r8_values registers = logo_map ? cgb_compat_logo_map_registers : cgb_compat_registers;
+            registers.b = title_checksum;
+            load_registers(registers);
         } else {
-            b = 0x00;
-            d = 0xFF;
-            e = 0x56;
-            h = 0x00;
-            l = 0x0D;
+            load_registers(cgb_post_boot_registers);
         }
     }
     [[nodiscard]] bool is_halted() const noexcept {
@@ -243,8 +235,8 @@ class cpu_t {
     }
     [[nodiscard]] state snapshot() const noexcept {
         return {
-            a,           static_cast<u8>(f & 0xF0u), b, c, d, e, h, l, sp, pc, ime, halted, stopped,
-            total_cycles};
+            a, static_cast<u8>(f & flag_register_mask), b, c, d, e, h, l, sp, pc, ime, halted, stopped, total_cycles,
+        };
     }
 
     // Save states: every member except the bus reference.
@@ -281,6 +273,38 @@ class cpu_t {
     }
 
   private:
+    // The 8-bit registers as one value, for the power-up tables below.
+    struct r8_values {
+        u8 a, f, b, c, d, e, h, l;
+    };
+    void load_registers(const r8_values& values) noexcept {
+        a = values.a;
+        f = values.f;
+        b = values.b;
+        c = values.c;
+        d = values.d;
+        e = values.e;
+        h = values.h;
+        l = values.l;
+    }
+    // Register values the boot ROMs leave behind (Pan Docs, "Power Up
+    // Sequence"). A = $01 identifies a DMG and A = $11 a CGB.
+    static constexpr r8_values dmg_post_boot_registers{
+        .a = 0x01, .f = 0xB0, .b = 0x00, .c = 0x13, .d = 0x00, .e = 0xD8, .h = 0x01, .l = 0x4D,
+    };
+    static constexpr u16 post_boot_sp = 0xFFFE;
+    static constexpr r8_values cgb_post_boot_registers{
+        .a = 0x11, .f = 0x80, .b = 0x00, .c = 0x00, .d = 0xFF, .e = 0x56, .h = 0x00, .l = 0x0D,
+    };
+    // CGB running a DMG cartridge; B is replaced by the title checksum.
+    static constexpr r8_values cgb_compat_registers{
+        .a = 0x11, .f = 0x80, .b = 0x00, .c = 0x00, .d = 0x00, .e = 0x08, .h = 0x00, .l = 0x7C,
+    };
+    static constexpr r8_values cgb_compat_logo_map_registers{
+        .a = 0x11, .f = 0x80, .b = 0x00, .c = 0x00, .d = 0x00, .e = 0x08, .h = 0x99, .l = 0x1A,
+    };
+    static constexpr std::array<u8, 2> cgb_logo_map_title_checksums{0x43, 0x58};
+
     u8 a{}, b{}, c{}, d{}, e{}, f{}, h{}, l{};
     u16 sp{}, pc{};
     cycles_t cycles_until_next_op{};
@@ -312,33 +336,45 @@ class cpu_t {
     u16 interrupt_vector_{};
     u8 interrupt_mask_{};
 
-    memory_bus_t& bus;
+    // Non-owning; never null. A pointer rather than a reference member so the
+    // class stays assignable (Core Guidelines C.12); emulator_t owns both.
+    memory_bus_t* bus_;
+    [[nodiscard]] memory_bus_t& bus() const noexcept {
+        return *bus_;
+    }
 
     void retire_instruction() noexcept {
         ++instructions_retired_;
         if (ime_enable_delay != 0) {
             --ime_enable_delay;
-            if (ime_enable_delay == 0)
+            if (ime_enable_delay == 0) {
                 ime = true;
+            }
         }
     }
 
     [[nodiscard]] static constexpr bool is_cycle_visible_instruction(const u8 opcode) noexcept {
-        if (opcode >= 0x40 && opcode <= 0x7F) {
-            return opcode != 0x76 && (((opcode >> 3) & 7) == 6 || (opcode & 7) == 6);
+        if (opcode >= opcodes::ld_r_r_first && opcode <= opcodes::ld_r_r_last) {
+            return opcode != opcodes::halt && (opcode_y(opcode) == r8_index::hl_indirect ||
+                                               opcode_z(opcode) == r8_index::hl_indirect);
         }
-        if (opcode >= 0x80 && opcode <= 0xBF) {
-            return (opcode & 7) == 6;
+        if (opcode >= opcodes::alu_a_r_first && opcode <= opcodes::alu_a_r_last) {
+            return opcode_z(opcode) == r8_index::hl_indirect;
         }
-        if ((opcode & 0xC7) == 0x06 || opcode == 0x34 || opcode == 0x35 || opcode == 0x36 ||
-            opcode == 0x02 || opcode == 0x12 || opcode == 0x0A || opcode == 0x1A ||
-            opcode == 0x22 || opcode == 0x32 || opcode == 0x2A || opcode == 0x3A ||
-            opcode == 0xF0 || opcode == 0xE0 || opcode == 0xF2 || opcode == 0xE2 ||
-            opcode == 0xFA || opcode == 0xEA || opcode == 0x08 || opcode == 0xCB ||
-            (opcode & 0xCF) == 0x01 || opcode == 0xC6 || opcode == 0xCE || opcode == 0xD6 ||
-            opcode == 0xDE || opcode == 0xE6 || opcode == 0xEE || opcode == 0xF6 ||
-            opcode == 0xFE || is_control_flow_micro_opcode(opcode) ||
-            is_stack_micro_opcode(opcode) || opcode == 0x10 || opcode == 0xE8 || opcode == 0xF8) {
+        if (opcodes::in_r8_family(opcode, opcodes::ld_r_n8) || opcode == opcodes::inc_hl_ind ||
+            opcode == opcodes::dec_hl_ind || opcode == opcodes::ld_hl_ind_n8 ||
+            opcode == opcodes::ld_bc_ind_a || opcode == opcodes::ld_de_ind_a ||
+            opcode == opcodes::ld_a_bc_ind || opcode == opcodes::ld_a_de_ind ||
+            opcode == opcodes::ld_hli_a || opcode == opcodes::ld_hld_a ||
+            opcode == opcodes::ld_a_hli || opcode == opcodes::ld_a_hld ||
+            opcode == opcodes::ldh_a_a8 || opcode == opcodes::ldh_a8_a ||
+            opcode == opcodes::ldh_a_c || opcode == opcodes::ldh_c_a ||
+            opcode == opcodes::ld_a_a16 || opcode == opcodes::ld_a16_a ||
+            opcode == opcodes::ld_a16_sp || opcode == opcodes::prefix_cb ||
+            opcodes::in_r16_family(opcode, opcodes::ld_rr_n16) || is_alu_a_n8(opcode) ||
+            is_control_flow_micro_opcode(opcode) || is_stack_micro_opcode(opcode) ||
+            opcode == opcodes::stop || opcode == opcodes::add_sp_e8 ||
+            opcode == opcodes::ld_hl_sp_e8) {
             return true;
         }
         return false;
@@ -360,14 +396,14 @@ class cpu_t {
     // gb::cb_opcode_timings) used by the CPU execution functions below.
 
     [[nodiscard]] static constexpr cycles_t instruction_machine_cycles(const u8 opcode) noexcept {
-        return opcode_timings[opcode].machine_cycles;
+        return opcode_timings.at(opcode).machine_cycles;
     }
 
     // The duration of an instruction of the staged path. A conditional
     // instruction is one machine cycle shorter when its condition is false.
     [[nodiscard]] static constexpr cycles_t staged_machine_cycles(const u8 opcode,
                                                                   const bool taken) noexcept {
-        const opcode_timing& timing = opcode_timings[opcode];
+        const opcode_timing& timing = opcode_timings.at(opcode);
         if (!taken && timing.not_taken_machine_cycles != 0) {
             return timing.not_taken_machine_cycles;
         }
@@ -375,39 +411,67 @@ class cpu_t {
     }
 
     [[nodiscard]] static constexpr bool is_control_flow_micro_opcode(const u8 opcode) noexcept {
-        return opcode == 0x18 || opcode == 0x20 || opcode == 0x28 || opcode == 0x30 ||
-               opcode == 0x38 || opcode == 0xC2 || opcode == 0xCA || opcode == 0xD2 ||
-               opcode == 0xDA || opcode == 0xC3 || opcode == 0xC4 || opcode == 0xCC ||
-               opcode == 0xCD || opcode == 0xD4 || opcode == 0xDC || opcode == 0xC0 ||
-               opcode == 0xC8 || opcode == 0xD0 || opcode == 0xD8 || opcode == 0xC9 ||
-               opcode == 0xD9 || (opcode & 0xC7u) == 0xC7;
+        return is_jr(opcode) || is_jp_a16(opcode) || is_call(opcode) || is_ret(opcode) ||
+               opcodes::in_r8_family(opcode, opcodes::rst);
     }
 
     [[nodiscard]] static constexpr bool is_stack_micro_opcode(const u8 opcode) noexcept {
-        return (opcode & 0xCFu) == 0xC5 || (opcode & 0xCFu) == 0xC1;
+        return opcodes::in_r16_family(opcode, opcodes::push_rr) ||
+               opcodes::in_r16_family(opcode, opcodes::pop_rr);
+    }
+
+    // ADD/ADC/SUB/SBC/AND/XOR/OR/CP with an 8-bit immediate.
+    [[nodiscard]] static constexpr bool is_alu_a_n8(const u8 opcode) noexcept {
+        return opcode == opcodes::add_a_n8 || opcode == opcodes::adc_a_n8 ||
+               opcode == opcodes::sub_n8 || opcode == opcodes::sbc_a_n8 ||
+               opcode == opcodes::and_n8 || opcode == opcodes::xor_n8 ||
+               opcode == opcodes::or_n8 || opcode == opcodes::cp_n8;
+    }
+    // JR e8 and JR cc,e8.
+    [[nodiscard]] static constexpr bool is_jr(const u8 opcode) noexcept {
+        return opcode == opcodes::jr_e8 || opcode == opcodes::jr_nz_e8 ||
+               opcode == opcodes::jr_z_e8 || opcode == opcodes::jr_nc_e8 ||
+               opcode == opcodes::jr_c_e8;
+    }
+    // JP a16 and JP cc,a16.
+    [[nodiscard]] static constexpr bool is_jp_a16(const u8 opcode) noexcept {
+        return opcode == opcodes::jp_a16 || opcode == opcodes::jp_nz_a16 ||
+               opcode == opcodes::jp_z_a16 || opcode == opcodes::jp_nc_a16 ||
+               opcode == opcodes::jp_c_a16;
+    }
+    // CALL a16 and CALL cc,a16.
+    [[nodiscard]] static constexpr bool is_call(const u8 opcode) noexcept {
+        return opcode == opcodes::call_a16 || opcode == opcodes::call_nz_a16 ||
+               opcode == opcodes::call_z_a16 || opcode == opcodes::call_nc_a16 ||
+               opcode == opcodes::call_c_a16;
+    }
+    // RET, RETI and RET cc.
+    [[nodiscard]] static constexpr bool is_ret(const u8 opcode) noexcept {
+        return opcode == opcodes::ret || opcode == opcodes::reti || opcode == opcodes::ret_nz ||
+               opcode == opcodes::ret_z || opcode == opcodes::ret_nc || opcode == opcodes::ret_c;
     }
 
     [[nodiscard]] bool condition_for_opcode(const u8 opcode) const noexcept {
         switch (opcode) {
-        case 0x20:
-        case 0xC2:
-        case 0xC4:
-        case 0xC0:
+        case opcodes::jr_nz_e8:
+        case opcodes::jp_nz_a16:
+        case opcodes::call_nz_a16:
+        case opcodes::ret_nz:
             return !get_flag<flag_bits::z>();
-        case 0x28:
-        case 0xCA:
-        case 0xCC:
-        case 0xC8:
+        case opcodes::jr_z_e8:
+        case opcodes::jp_z_a16:
+        case opcodes::call_z_a16:
+        case opcodes::ret_z:
             return get_flag<flag_bits::z>();
-        case 0x30:
-        case 0xD2:
-        case 0xD4:
-        case 0xD0:
+        case opcodes::jr_nc_e8:
+        case opcodes::jp_nc_a16:
+        case opcodes::call_nc_a16:
+        case opcodes::ret_nc:
             return !get_flag<flag_bits::c>();
-        case 0x38:
-        case 0xDA:
-        case 0xDC:
-        case 0xD8:
+        case opcodes::jr_c_e8:
+        case opcodes::jp_c_a16:
+        case opcodes::call_c_a16:
+        case opcodes::ret_c:
             return get_flag<flag_bits::c>();
         default:
             return true;
@@ -422,19 +486,19 @@ class cpu_t {
 
     [[nodiscard]] u8 read_register_index(const unsigned index) const noexcept {
         switch (index) {
-        case 0:
+        case r8_index::b:
             return b;
-        case 1:
+        case r8_index::c:
             return c;
-        case 2:
+        case r8_index::d:
             return d;
-        case 3:
+        case r8_index::e:
             return e;
-        case 4:
+        case r8_index::h:
             return h;
-        case 5:
+        case r8_index::l:
             return l;
-        case 7:
+        case r8_index::a:
             return a;
         default:
             return 0;
@@ -443,25 +507,25 @@ class cpu_t {
 
     void write_register_index(const unsigned index, const u8 value) noexcept {
         switch (index) {
-        case 0:
+        case r8_index::b:
             b = value;
             break;
-        case 1:
+        case r8_index::c:
             c = value;
             break;
-        case 2:
+        case r8_index::d:
             d = value;
             break;
-        case 3:
+        case r8_index::e:
             e = value;
             break;
-        case 4:
+        case r8_index::h:
             h = value;
             break;
-        case 5:
+        case r8_index::l:
             l = value;
             break;
-        case 7:
+        case r8_index::a:
             a = value;
             break;
         default:
@@ -471,40 +535,40 @@ class cpu_t {
 
     void apply_alu(const unsigned operation, const u8 value) noexcept {
         switch (operation) {
-        case 0:
+        case alu_op::add:
             add_to_a(value, false);
             break;
-        case 1:
+        case alu_op::adc:
             add_to_a(value, true);
             break;
-        case 2:
+        case alu_op::sub:
             subtract_from_a(value, false, true);
             break;
-        case 3:
+        case alu_op::sbc:
             subtract_from_a(value, true, true);
             break;
-        case 4:
+        case alu_op::and_:
             a = static_cast<u8>(a & value);
             set_flag<flag_bits::z>(a == 0);
             set_flag<flag_bits::n>(false);
             set_flag<flag_bits::h>(true);
             set_flag<flag_bits::c>(false);
             break;
-        case 5:
+        case alu_op::xor_:
             a = static_cast<u8>(a ^ value);
             set_flag<flag_bits::z>(a == 0);
             set_flag<flag_bits::n>(false);
             set_flag<flag_bits::h>(false);
             set_flag<flag_bits::c>(false);
             break;
-        case 6:
+        case alu_op::or_:
             a = static_cast<u8>(a | value);
             set_flag<flag_bits::z>(a == 0);
             set_flag<flag_bits::n>(false);
             set_flag<flag_bits::h>(false);
             set_flag<flag_bits::c>(false);
             break;
-        case 7:
+        case alu_op::cp:
             compare_a(value);
             break;
         default:
@@ -518,8 +582,8 @@ class cpu_t {
         const u8 output = static_cast<u8>(result);
         set_flag<flag_bits::z>(output == 0);
         set_flag<flag_bits::n>(false);
-        set_flag<flag_bits::h>(((a & 0x0Fu) + (value & 0x0Fu) + carry) > 0x0F);
-        set_flag<flag_bits::c>(result > 0xFF);
+        set_flag<flag_bits::h>(half_carry(a, value, carry));
+        set_flag<flag_bits::c>(carries_out_of_byte(result));
         a = output;
     }
 
@@ -530,10 +594,11 @@ class cpu_t {
         const u8 output = static_cast<u8>(lhs - rhs);
         set_flag<flag_bits::z>(output == 0);
         set_flag<flag_bits::n>(true);
-        set_flag<flag_bits::h>((a & 0x0Fu) < ((value & 0x0Fu) + carry));
+        set_flag<flag_bits::h>(half_borrow(a, value, carry));
         set_flag<flag_bits::c>(lhs < rhs);
-        if (store)
+        if (store) {
             a = output;
+        }
     }
 
     void compare_a(const u8 value) noexcept {
@@ -541,37 +606,42 @@ class cpu_t {
     }
 
     void execute_micro_stage() noexcept {
-        if (execute_cb_micro_stage())
+        if (execute_cb_micro_stage()) {
             return;
-        if (execute_load_alu_micro_stage())
+        }
+        if (execute_load_alu_micro_stage()) {
             return;
-        if (execute_immediate_micro_stage())
+        }
+        if (execute_immediate_micro_stage()) {
             return;
-        if (execute_address_micro_stage())
+        }
+        if (execute_address_micro_stage()) {
             return;
-        if (execute_stack_micro_stage())
+        }
+        if (execute_stack_micro_stage()) {
             return;
+        }
         (void)execute_control_flow_micro_stage();
     }
 
     [[nodiscard]] bool execute_cb_micro_stage() noexcept {
         const u8 opcode = micro_opcode_;
         const auto immediate_address = static_cast<u16>(pc + (halt_bug ? 0 : 1));
-        if (opcode == 0xCB) {
+        if (opcode == opcodes::prefix_cb) {
             if (micro_stage_ == 1) {
-                micro_cb_opcode_ = bus.read(immediate_address);
-                if ((micro_cb_opcode_ & 7u) == 6) {
+                micro_cb_opcode_ = bus().read(immediate_address);
+                if (opcode_z(micro_cb_opcode_) == r8_index::hl_indirect) {
                     // The CB prefixed operations with a memory operand take
                     // one machine cycle more than the ones with a register
                     // operand.
-                    cycles_until_next_op = cb_opcode_timings[micro_cb_opcode_].machine_cycles - 1;
+                    cycles_until_next_op = cb_opcode_timings.at(micro_cb_opcode_).machine_cycles - 1;
                 }
                 ++micro_stage_;
-                if ((micro_cb_opcode_ & 7u) != 6) {
-                    const unsigned target = micro_cb_opcode_ & 7u;
+                if (opcode_z(micro_cb_opcode_) != r8_index::hl_indirect) {
+                    const unsigned target = opcode_z(micro_cb_opcode_);
                     micro_data_ = read_register_index(target);
                     apply_cb_to_value(micro_cb_opcode_);
-                    if ((micro_cb_opcode_ >> 6u) != 1) {
+                    if (opcode_x(micro_cb_opcode_) != cb_group::bit) {
                         write_register_index(target, micro_data_);
                     }
                     advance_pc<>(1);
@@ -581,9 +651,9 @@ class cpu_t {
                 return true;
             }
             if (micro_stage_ == 2) {
-                micro_data_ = bus.read(read<r16::HL>());
+                micro_data_ = bus().read(read<r16::HL>());
                 apply_cb_to_value(micro_cb_opcode_);
-                if ((micro_cb_opcode_ >> 6u) == 1) {
+                if (opcode_x(micro_cb_opcode_) == cb_group::bit) {
                     advance_pc<>(1);
                     micro_instruction_active_ = false;
                     cycles_until_next_op = 0;
@@ -592,7 +662,7 @@ class cpu_t {
                 }
                 return true;
             }
-            bus.write(read<r16::HL>(), micro_data_);
+            bus().write(read<r16::HL>(), micro_data_);
             advance_pc<>(1);
             micro_instruction_active_ = false;
             return true;
@@ -604,58 +674,58 @@ class cpu_t {
     [[nodiscard]] bool execute_load_alu_micro_stage() noexcept {
         const u8 opcode = micro_opcode_;
         const auto immediate_address = static_cast<u16>(pc + (halt_bug ? 0 : 1));
-        if (opcode >= 0x40 && opcode <= 0x7F) {
-            const unsigned destination = (opcode >> 3u) & 7;
-            const unsigned source = opcode & 7;
-            if (source == 6) {
-                write_register_index(destination, bus.read(read<r16::HL>()));
+        if (opcode >= opcodes::ld_r_r_first && opcode <= opcodes::ld_r_r_last) {
+            const unsigned destination = opcode_y(opcode);
+            const unsigned source = opcode_z(opcode);
+            if (source == r8_index::hl_indirect) {
+                write_register_index(destination, bus().read(read<r16::HL>()));
             } else {
-                bus.write(read<r16::HL>(), read_register_index(source));
+                bus().write(read<r16::HL>(), read_register_index(source));
             }
             advance_pc<>();
             return true;
         }
-        if (opcode >= 0x80 && opcode <= 0xBF) {
-            apply_alu((opcode >> 3u) & 7, bus.read(read<r16::HL>()));
+        if (opcode >= opcodes::alu_a_r_first && opcode <= opcodes::alu_a_r_last) {
+            apply_alu(opcode_y(opcode), bus().read(read<r16::HL>()));
             advance_pc<>();
             return true;
         }
-        if ((opcode & 0xC7) == 0x06) {
+        if (opcodes::in_r8_family(opcode, opcodes::ld_r_n8)) {
             if (micro_stage_ == 1) {
-                micro_data_ = bus.read(immediate_address);
-                if (((opcode >> 3) & 7) == 6) {
+                micro_data_ = bus().read(immediate_address);
+                if (opcode_y(opcode) == r8_index::hl_indirect) {
                     ++micro_stage_;
                     return true;
                 }
-                write_register_index((opcode >> 3) & 7, micro_data_);
+                write_register_index(opcode_y(opcode), micro_data_);
             } else {
-                bus.write(read<r16::HL>(), micro_data_);
+                bus().write(read<r16::HL>(), micro_data_);
             }
             advance_pc<u8_imm::IMM8>();
             return true;
         }
-        if (opcode == 0x34 || opcode == 0x35) {
+        if (opcode == opcodes::inc_hl_ind || opcode == opcodes::dec_hl_ind) {
             if (micro_stage_ == 1) {
-                const u8 value = bus.read(read<r16::HL>());
-                micro_data_ = static_cast<u8>(value + (opcode == 0x34 ? 1 : -1));
+                const u8 value = bus().read(read<r16::HL>());
+                micro_data_ = static_cast<u8>(value + (opcode == opcodes::inc_hl_ind ? 1 : -1));
                 set_flag<flag_bits::z>(micro_data_ == 0);
-                set_flag<flag_bits::n>(opcode == 0x35);
-                set_flag<flag_bits::h>(opcode == 0x34 ? (value & 0x0F) == 0x0F
-                                                      : (value & 0x0F) == 0);
+                set_flag<flag_bits::n>(opcode == opcodes::dec_hl_ind);
+                set_flag<flag_bits::h>(opcode == opcodes::inc_hl_ind ? half_carry(value, 1u)
+                                                                     : half_borrow(value, 1u));
                 ++micro_stage_;
                 return true;
             }
-            bus.write(read<r16::HL>(), micro_data_);
+            bus().write(read<r16::HL>(), micro_data_);
             advance_pc<>();
             return true;
         }
-        if (opcode == 0x36) {
+        if (opcode == opcodes::ld_hl_ind_n8) {
             if (micro_stage_ == 1) {
-                micro_data_ = bus.read(immediate_address);
+                micro_data_ = bus().read(immediate_address);
                 ++micro_stage_;
                 return true;
             }
-            bus.write(read<r16::HL>(), micro_data_);
+            bus().write(read<r16::HL>(), micro_data_);
             advance_pc<u8_imm::IMM8>();
             return true;
         }
@@ -666,30 +736,27 @@ class cpu_t {
     [[nodiscard]] bool execute_immediate_micro_stage() noexcept {
         const u8 opcode = micro_opcode_;
         const auto immediate_address = static_cast<u16>(pc + (halt_bug ? 0 : 1));
-        if ((opcode & 0xCF) == 0x01) {
+        if (opcodes::in_r16_family(opcode, opcodes::ld_rr_n16)) {
             if (micro_stage_ == 1) {
-                micro_data_ = bus.read(immediate_address);
+                micro_data_ = bus().read(immediate_address);
                 ++micro_stage_;
                 return true;
             }
-            const u16 value = static_cast<u16>(
-                micro_data_ |
-                (static_cast<u16>(bus.read(static_cast<u16>(immediate_address + 1))) << 8));
-            write_register_pair_index((opcode >> 4) & 3, value);
+            const u16 value = make_u16(bus().read(static_cast<u16>(immediate_address + 1)), micro_data_);
+            write_register_pair_index(opcode_p(opcode), value);
             advance_pc<u16_imm::IMM16>();
             return true;
         }
 
-        if (opcode == 0xC6 || opcode == 0xCE || opcode == 0xD6 || opcode == 0xDE ||
-            opcode == 0xE6 || opcode == 0xEE || opcode == 0xF6 || opcode == 0xFE) {
-            apply_alu((opcode >> 3) & 7, bus.read(immediate_address));
+        if (is_alu_a_n8(opcode)) {
+            apply_alu(opcode_y(opcode), bus().read(immediate_address));
             advance_pc<u8_imm::IMM8>();
             return true;
         }
 
-        if (opcode == 0x10) {
+        if (opcode == opcodes::stop) {
             if (micro_stage_ == 1) {
-                (void)bus.read(immediate_address);
+                (void)bus().read(immediate_address);
                 enter_stop();
                 advance_pc<>(1);
                 ++micro_stage_;
@@ -697,28 +764,29 @@ class cpu_t {
             return true;
         }
 
-        if (opcode == 0xE8 || opcode == 0xF8) {
+        if (opcode == opcodes::add_sp_e8 || opcode == opcodes::ld_hl_sp_e8) {
             if (micro_stage_ == 1) {
-                micro_data_ = bus.read(immediate_address);
+                micro_data_ = bus().read(immediate_address);
                 ++micro_stage_;
                 return true;
             }
-            if (opcode == 0xE8 && micro_stage_ == 2) {
+            if (opcode == opcodes::add_sp_e8 && micro_stage_ == 2) {
                 ++micro_stage_; // Internal add cycle for ADD SP,e8.
                 return true;
             }
-            const std::int8_t offset = static_cast<std::int8_t>(micro_data_);
-            const u16 base = opcode == 0xE8 ? sp : read<r16::SP>();
+            const auto offset = static_cast<std::int8_t>(micro_data_);
+            const u16 base = opcode == opcodes::add_sp_e8 ? sp : read<r16::SP>();
             const u8 low = static_cast<u8>(base);
             const u16 result = static_cast<u16>(static_cast<std::int32_t>(base) + offset);
             set_flag<flag_bits::z>(false);
             set_flag<flag_bits::n>(false);
-            set_flag<flag_bits::h>(((low & 0x0F) + (micro_data_ & 0x0F)) > 0x0F);
-            set_flag<flag_bits::c>(static_cast<unsigned>(low) + micro_data_ > 0xFF);
-            if (opcode == 0xE8)
+            set_flag<flag_bits::h>(half_carry(low, micro_data_));
+            set_flag<flag_bits::c>(carries_out_of_byte(static_cast<unsigned>(low) + micro_data_));
+            if (opcode == opcodes::add_sp_e8) {
                 sp = result;
-            else
+            } else {
                 write<r16::HL>(result);
+            }
             advance_pc<s8_imm::IMM8>();
             return true;
         }
@@ -729,84 +797,89 @@ class cpu_t {
     [[nodiscard]] bool execute_address_micro_stage() noexcept {
         const u8 opcode = micro_opcode_;
         const auto immediate_address = static_cast<u16>(pc + (halt_bug ? 0 : 1));
-        if (opcode == 0x02 || opcode == 0x12 || opcode == 0x22 || opcode == 0x32 ||
-            opcode == 0x0A || opcode == 0x1A || opcode == 0x2A || opcode == 0x3A ||
-            opcode == 0xE2 || opcode == 0xF2) {
+        if (opcode == opcodes::ld_bc_ind_a || opcode == opcodes::ld_de_ind_a ||
+            opcode == opcodes::ld_hli_a || opcode == opcodes::ld_hld_a ||
+            opcode == opcodes::ld_a_bc_ind || opcode == opcodes::ld_a_de_ind ||
+            opcode == opcodes::ld_a_hli || opcode == opcodes::ld_a_hld ||
+            opcode == opcodes::ldh_c_a || opcode == opcodes::ldh_a_c) {
             u16 address{};
-            if (opcode == 0x02 || opcode == 0x0A)
+            if (opcode == opcodes::ld_bc_ind_a || opcode == opcodes::ld_a_bc_ind) {
                 address = read<r16::BC>();
-            else if (opcode == 0x12 || opcode == 0x1A)
+            } else if (opcode == opcodes::ld_de_ind_a || opcode == opcodes::ld_a_de_ind) {
                 address = read<r16::DE>();
-            else if (opcode == 0xE2 || opcode == 0xF2)
-                address = static_cast<u16>(0xFF00u + c);
-            else
+            } else if (opcode == opcodes::ldh_c_a || opcode == opcodes::ldh_a_c) {
+                address = static_cast<u16>(memory_map::io_start + c);
+            } else {
                 address = read<r16::HL>();
-            if (opcode == 0x02 || opcode == 0x12 || opcode == 0x22 || opcode == 0x32 ||
-                opcode == 0xE2) {
-                if (opcode == 0x22 || opcode == 0x32) {
+            }
+            if (opcode == opcodes::ld_bc_ind_a || opcode == opcodes::ld_de_ind_a ||
+                opcode == opcodes::ld_hli_a || opcode == opcodes::ld_hld_a ||
+                opcode == opcodes::ldh_c_a) {
+                if (opcode == opcodes::ld_hli_a || opcode == opcodes::ld_hld_a) {
                     // The increment/decrement of HL shares the machine cycle
                     // with the memory access, which the DMG OAM corruption bug
                     // depends on.
-                    bus.oam_bug_write(address, a);
+                    bus().oam_bug_write(address, a);
                 } else {
-                    bus.write(address, a);
+                    bus().write(address, a);
                 }
             } else {
-                if (opcode == 0x2A || opcode == 0x3A) {
+                if (opcode == opcodes::ld_a_hli || opcode == opcodes::ld_a_hld) {
                     // The increment/decrement of HL shares the machine cycle
                     // with the memory access, which the DMG OAM corruption bug
                     // depends on.
-                    a = bus.oam_bug_read(address);
+                    a = bus().oam_bug_read(address);
                 } else {
-                    a = bus.read(address);
+                    a = bus().read(address);
                 }
             }
-            if (opcode == 0x22 || opcode == 0x2A)
+            if (opcode == opcodes::ld_hli_a || opcode == opcodes::ld_a_hli) {
                 write<r16::HL>(static_cast<u16>(address + 1));
-            if (opcode == 0x32 || opcode == 0x3A)
+            }
+            if (opcode == opcodes::ld_hld_a || opcode == opcodes::ld_a_hld) {
                 write<r16::HL>(static_cast<u16>(address - 1));
+            }
             advance_pc<>();
             return true;
         }
 
-        if (opcode == 0xF0 || opcode == 0xE0) {
+        if (opcode == opcodes::ldh_a_a8 || opcode == opcodes::ldh_a8_a) {
             if (micro_stage_ == 1) {
-                micro_data_ = bus.read(immediate_address);
+                micro_data_ = bus().read(immediate_address);
                 ++micro_stage_;
                 return true;
             }
-            micro_address_ = static_cast<u16>(0xFF00u + micro_data_);
-            if (opcode == 0xF0)
-                a = bus.read(micro_address_);
-            else
-                bus.write(micro_address_, a);
+            micro_address_ = static_cast<u16>(memory_map::io_start + micro_data_);
+            if (opcode == opcodes::ldh_a_a8) {
+                a = bus().read(micro_address_);
+            } else {
+                bus().write(micro_address_, a);
+            }
             advance_pc<u8_imm::IMM8>();
             return true;
         }
 
-        if (opcode == 0xFA || opcode == 0xEA || opcode == 0x08) {
+        if (opcode == opcodes::ld_a_a16 || opcode == opcodes::ld_a16_a || opcode == opcodes::ld_a16_sp) {
             if (micro_stage_ == 1) {
-                micro_data_ = bus.read(immediate_address);
+                micro_data_ = bus().read(immediate_address);
                 ++micro_stage_;
                 return true;
             }
             if (micro_stage_ == 2) {
-                micro_address_ = static_cast<u16>(
-                    micro_data_ |
-                    (static_cast<u16>(bus.read(static_cast<u16>(immediate_address + 1))) << 8));
+                micro_address_ = make_u16(bus().read(static_cast<u16>(immediate_address + 1)), micro_data_);
                 ++micro_stage_;
                 return true;
             }
-            if (opcode == 0xFA)
-                a = bus.read(micro_address_);
-            else if (opcode == 0xEA)
-                bus.write(micro_address_, a);
-            else if (micro_stage_ == 3) {
-                bus.write(micro_address_, static_cast<u8>(sp));
+            if (opcode == opcodes::ld_a_a16) {
+                a = bus().read(micro_address_);
+            } else if (opcode == opcodes::ld_a16_a) {
+                bus().write(micro_address_, a);
+            } else if (micro_stage_ == 3) {
+                bus().write(micro_address_, static_cast<u8>(sp));
                 ++micro_stage_;
                 return true;
             } else {
-                bus.write(static_cast<u16>(micro_address_ + 1), static_cast<u8>(sp >> 8));
+                bus().write(static_cast<u16>(micro_address_ + 1), high_byte(sp));
             }
             advance_pc<u16_imm::IMM16>();
             return true;
@@ -817,17 +890,17 @@ class cpu_t {
 
     [[nodiscard]] bool execute_stack_micro_stage() noexcept {
         const u8 opcode = micro_opcode_;
-        if ((opcode & 0xCF) == 0xC5) { // PUSH rr
+        if (opcodes::in_r16_family(opcode, opcodes::push_rr)) {
             if (micro_stage_ == 1) {
                 // The implied decrement of the stack pointer drives the
                 // address bus in the internal cycle of the instruction. The
                 // DMG OAM corruption bug depends on that access.
-                bus.oam_bug_idu(sp);
+                bus().oam_bug_idu(sp);
                 ++micro_stage_; // Internal stack preparation cycle.
                 return true;
             }
             u16 value{};
-            switch ((opcode >> 4) & 3) {
+            switch (opcode_p(opcode)) {
             case 0:
                 value = read<r16::BC>();
                 break;
@@ -847,28 +920,27 @@ class cpu_t {
             if (micro_stage_ == 2) {
                 // The write shares its machine cycle with the second
                 // decrement of the stack pointer.
-                bus.oam_bug_write(sp, static_cast<u8>(value >> 8));
+                bus().oam_bug_write(sp, high_byte(value));
                 ++micro_stage_;
             } else {
-                bus.write(sp, static_cast<u8>(value));
+                bus().write(sp, static_cast<u8>(value));
                 advance_pc<>();
             }
             return true;
         }
 
-        if ((opcode & 0xCF) == 0xC1) { // POP rr
+        if (opcodes::in_r16_family(opcode, opcodes::pop_rr)) {
             if (micro_stage_ == 1) {
                 // The read shares its machine cycle with the increment of the
                 // stack pointer. The DMG OAM corruption bug depends on that
                 // access.
-                micro_data_ = bus.oam_bug_read(sp);
+                micro_data_ = bus().oam_bug_read(sp);
                 ++micro_stage_;
                 return true;
             }
-            const u16 value = static_cast<u16>(
-                micro_data_ | (static_cast<u16>(bus.read(static_cast<u16>(sp + 1))) << 8));
+            const u16 value = make_u16(bus().read(static_cast<u16>(sp + 1)), micro_data_);
             sp = static_cast<u16>(sp + 2);
-            switch ((opcode >> 4) & 3) {
+            switch (opcode_p(opcode)) {
             case 0:
                 write<r16::BC>(value);
                 break;
@@ -888,9 +960,8 @@ class cpu_t {
             return true;
         }
 
-        if (opcode == 0xC9 || opcode == 0xD9 || opcode == 0xC0 || opcode == 0xC8 ||
-            opcode == 0xD0 || opcode == 0xD8) { // RET/RETI
-            const bool conditional = opcode != 0xC9 && opcode != 0xD9;
+        if (is_ret(opcode)) {
+            const bool conditional = opcode != opcodes::ret && opcode != opcodes::reti;
             const bool take = !conditional || condition_for_opcode(opcode);
             if (conditional && micro_stage_ == 1) {
                 if (!take) {
@@ -905,21 +976,21 @@ class cpu_t {
                 // The read shares its machine cycle with the increment of the
                 // stack pointer. The DMG OAM corruption bug depends on that
                 // access.
-                micro_data_ = bus.oam_bug_read(sp);
+                micro_data_ = bus().oam_bug_read(sp);
                 ++micro_stage_;
                 return true;
             }
             if (micro_stage_ == first_read_stage + 1) {
-                micro_address_ = static_cast<u16>(
-                    micro_data_ | (static_cast<u16>(bus.read(static_cast<u16>(sp + 1))) << 8));
+                micro_address_ = make_u16(bus().read(static_cast<u16>(sp + 1)), micro_data_);
                 ++micro_stage_;
                 return true;
             }
             ++sp;
             ++sp;
             pc = micro_address_;
-            if (opcode == 0xD9)
+            if (opcode == opcodes::reti) {
                 ime = true;
+            }
             return true;
         }
 
@@ -929,19 +1000,16 @@ class cpu_t {
     [[nodiscard]] bool execute_control_flow_micro_stage() noexcept {
         const u8 opcode = micro_opcode_;
         const auto immediate_address = static_cast<u16>(pc + (halt_bug ? 0 : 1));
-        if (opcode == 0xCD || opcode == 0xC4 || opcode == 0xCC || opcode == 0xD4 ||
-            opcode == 0xDC) { // CALL cc,a16
-            const bool conditional = opcode != 0xCD;
+        if (is_call(opcode)) {
+            const bool conditional = opcode != opcodes::call_a16;
             const bool take = !conditional || condition_for_opcode(opcode);
             if (micro_stage_ == 1) {
-                micro_data_ = bus.read(immediate_address);
+                micro_data_ = bus().read(immediate_address);
                 ++micro_stage_;
                 return true;
             }
             if (micro_stage_ == 2) {
-                micro_address_ = static_cast<u16>(
-                    micro_data_ |
-                    (static_cast<u16>(bus.read(static_cast<u16>(immediate_address + 1))) << 8));
+                micro_address_ = make_u16(bus().read(static_cast<u16>(immediate_address + 1)), micro_data_);
                 if (conditional && !take) {
                     advance_pc<u16_imm::IMM16>();
                     return true;
@@ -953,7 +1021,7 @@ class cpu_t {
                 // The implied decrement of the stack pointer drives the
                 // address bus in the internal cycle of the instruction. The
                 // DMG OAM corruption bug depends on that access.
-                bus.oam_bug_idu(sp);
+                bus().oam_bug_idu(sp);
                 ++micro_stage_; // Internal call cycle.
                 return true;
             }
@@ -962,32 +1030,30 @@ class cpu_t {
             if (micro_stage_ == 4) {
                 // The write shares its machine cycle with the second
                 // decrement of the stack pointer.
-                bus.oam_bug_write(sp, static_cast<u8>(return_address >> 8));
+                bus().oam_bug_write(sp, high_byte(return_address));
                 ++micro_stage_;
             } else {
-                bus.write(sp, static_cast<u8>(return_address));
+                bus().write(sp, static_cast<u8>(return_address));
                 advance_pc<u16_imm::IMM16>();
                 pc = micro_address_;
             }
             return true;
         }
 
-        if (opcode == 0xC3 || opcode == 0xC2 || opcode == 0xCA || opcode == 0xD2 ||
-            opcode == 0xDA) { // JP cc,a16
-            const bool take = opcode == 0xC3 || condition_for_opcode(opcode);
+        if (is_jp_a16(opcode)) {
+            const bool take = opcode == opcodes::jp_a16 || condition_for_opcode(opcode);
             if (micro_stage_ == 1) {
-                micro_data_ = bus.read(immediate_address);
+                micro_data_ = bus().read(immediate_address);
                 ++micro_stage_;
                 return true;
             }
             if (micro_stage_ == 2) {
-                micro_address_ = static_cast<u16>(
-                    micro_data_ |
-                    (static_cast<u16>(bus.read(static_cast<u16>(immediate_address + 1))) << 8));
-                if (!take)
+                micro_address_ = make_u16(bus().read(static_cast<u16>(immediate_address + 1)), micro_data_);
+                if (!take) {
                     advance_pc<u16_imm::IMM16>();
-                else
+                } else {
                     ++micro_stage_;
+                }
                 return true;
             }
             advance_pc<u16_imm::IMM16>();
@@ -995,11 +1061,10 @@ class cpu_t {
             return true;
         }
 
-        if (opcode == 0x18 || opcode == 0x20 || opcode == 0x28 || opcode == 0x30 ||
-            opcode == 0x38) { // JR cc,e8
-            const bool take = opcode == 0x18 || condition_for_opcode(opcode);
+        if (is_jr(opcode)) {
+            const bool take = opcode == opcodes::jr_e8 || condition_for_opcode(opcode);
             if (micro_stage_ == 1) {
-                micro_data_ = bus.read(immediate_address);
+                micro_data_ = bus().read(immediate_address);
                 if (!take) {
                     advance_pc<rel8::REL8>();
                     return true;
@@ -1014,12 +1079,12 @@ class cpu_t {
             return true;
         }
 
-        if ((opcode & 0xC7) == 0xC7) { // RST vector
+        if (opcodes::in_r8_family(opcode, opcodes::rst)) {
             if (micro_stage_ == 1) {
                 // The implied decrement of the stack pointer drives the
                 // address bus in the internal cycle of the instruction. The
                 // DMG OAM corruption bug depends on that access.
-                bus.oam_bug_idu(sp);
+                bus().oam_bug_idu(sp);
                 ++micro_stage_; // Internal stack preparation cycle.
                 return true;
             }
@@ -1028,11 +1093,11 @@ class cpu_t {
             if (micro_stage_ == 2) {
                 // The write shares its machine cycle with the second
                 // decrement of the stack pointer.
-                bus.oam_bug_write(sp, static_cast<u8>(return_address >> 8));
+                bus().oam_bug_write(sp, high_byte(return_address));
                 ++micro_stage_;
             } else {
-                bus.write(sp, static_cast<u8>(return_address));
-                pc = static_cast<u16>(opcode & 0x38);
+                bus().write(sp, static_cast<u8>(return_address));
+                pc = static_cast<u16>(opcode & opcodes::rst_vector_mask);
             }
             return true;
         }
@@ -1040,55 +1105,55 @@ class cpu_t {
     }
 
     void apply_cb_to_value(const u8 opcode) noexcept {
-        const unsigned group = opcode >> 6;
-        const unsigned operation = (opcode >> 3) & 7;
+        const unsigned group = opcode_x(opcode);
+        const unsigned operation = opcode_y(opcode);
         if (group == 1) {
-            set_flag<flag_bits::z>((micro_data_ & (u8{1} << operation)) == 0);
+            set_flag<flag_bits::z>((micro_data_ & (1u << operation)) == 0);
             set_flag<flag_bits::n>(false);
             set_flag<flag_bits::h>(true);
             return;
         }
         if (group == 2) {
-            micro_data_ = static_cast<u8>(micro_data_ & ~(u8{1} << operation));
+            micro_data_ = static_cast<u8>(micro_data_ & ~(1u << operation));
             return;
         }
         if (group == 3) {
-            micro_data_ = static_cast<u8>(micro_data_ | (u8{1} << operation));
+            micro_data_ = static_cast<u8>(micro_data_ | (1u << operation));
             return;
         }
         const bool carry_in = get_flag<flag_bits::c>();
         bool carry_out{};
         switch (operation) {
-        case 0:
-            carry_out = (micro_data_ & 0x80) != 0;
-            micro_data_ = static_cast<u8>((micro_data_ << 1) | (carry_out ? 1 : 0));
+        case cb_shift::rlc:
+            carry_out = (micro_data_ & byte_msb) != 0;
+            micro_data_ = static_cast<u8>((unsigned{micro_data_} << 1u) | (carry_out ? 1u : 0u));
             break;
-        case 1:
-            carry_out = (micro_data_ & 0x01) != 0;
-            micro_data_ = static_cast<u8>((micro_data_ >> 1) | (carry_out ? 0x80 : 0));
+        case cb_shift::rrc:
+            carry_out = (micro_data_ & 0x01u) != 0;
+            micro_data_ = static_cast<u8>((unsigned{micro_data_} >> 1u) | (carry_out ? byte_msb : 0u));
             break;
-        case 2:
-            carry_out = (micro_data_ & 0x80) != 0;
-            micro_data_ = static_cast<u8>((micro_data_ << 1) | (carry_in ? 1 : 0));
+        case cb_shift::rl:
+            carry_out = (micro_data_ & byte_msb) != 0;
+            micro_data_ = static_cast<u8>((unsigned{micro_data_} << 1u) | (carry_in ? 1u : 0u));
             break;
-        case 3:
-            carry_out = (micro_data_ & 0x01) != 0;
-            micro_data_ = static_cast<u8>((micro_data_ >> 1) | (carry_in ? 0x80 : 0));
+        case cb_shift::rr:
+            carry_out = (micro_data_ & 0x01u) != 0;
+            micro_data_ = static_cast<u8>((unsigned{micro_data_} >> 1u) | (carry_in ? byte_msb : 0u));
             break;
-        case 4:
-            carry_out = (micro_data_ & 0x80) != 0;
-            micro_data_ = static_cast<u8>(micro_data_ << 1);
+        case cb_shift::sla:
+            carry_out = (micro_data_ & byte_msb) != 0;
+            micro_data_ = static_cast<u8>(unsigned{micro_data_} << 1u);
             break;
-        case 5:
-            carry_out = (micro_data_ & 0x01) != 0;
-            micro_data_ = static_cast<u8>((micro_data_ >> 1) | (micro_data_ & 0x80));
+        case cb_shift::sra:
+            carry_out = (micro_data_ & 0x01u) != 0;
+            micro_data_ = static_cast<u8>((unsigned{micro_data_} >> 1u) | (micro_data_ & byte_msb));
             break;
-        case 6:
-            micro_data_ = static_cast<u8>((micro_data_ << 4) | (micro_data_ >> 4));
+        case cb_shift::swap:
+            micro_data_ = static_cast<u8>((unsigned{micro_data_} << 4u) | (unsigned{micro_data_} >> 4u));
             break;
-        case 7:
-            carry_out = (micro_data_ & 0x01) != 0;
-            micro_data_ = static_cast<u8>(micro_data_ >> 1);
+        case cb_shift::srl:
+            carry_out = (micro_data_ & 0x01u) != 0;
+            micro_data_ = static_cast<u8>(unsigned{micro_data_} >> 1u);
             break;
         default:
             break;
@@ -1100,11 +1165,11 @@ class cpu_t {
     }
 
     void service_interrupt(const u8 pending) noexcept {
-        u8 mask = 0x01;
-        u16 vector = 0x0040;
+        u8 mask = irq::vblank;
+        u16 vector = irq::vblank_vector;
         while ((pending & mask) == 0) {
-            mask = static_cast<u8>(mask << 1);
-            vector += 8;
+            mask = static_cast<u8>(mask << 1u);
+            vector += irq::vector_spacing;
         }
         interrupt_mask_ = mask;
         ime = false;
@@ -1121,11 +1186,11 @@ class cpu_t {
         message << "unimplemented Game Boy opcode 0x" << std::uppercase << std::hex << std::setw(2)
                 << std::setfill('0') << static_cast<unsigned>(opcode) << " at PC 0x" << std::setw(4)
                 << static_cast<unsigned>(pc) << " (AF=0x" << std::setw(4)
-                << static_cast<unsigned>((static_cast<u16>(a) << 8) | f) << ", BC=0x"
-                << std::setw(4) << static_cast<unsigned>((static_cast<u16>(b) << 8) | c)
+                << static_cast<unsigned>(make_u16(a, f)) << ", BC=0x"
+                << std::setw(4) << static_cast<unsigned>(make_u16(b, c))
                 << ", DE=0x" << std::setw(4)
-                << static_cast<unsigned>((static_cast<u16>(d) << 8) | e) << ", HL=0x"
-                << std::setw(4) << static_cast<unsigned>((static_cast<u16>(h) << 8) | l)
+                << static_cast<unsigned>(make_u16(d, e)) << ", HL=0x"
+                << std::setw(4) << static_cast<unsigned>(make_u16(h, l))
                 << ", SP=0x" << std::setw(4) << static_cast<unsigned>(sp) << ')';
         throw std::runtime_error(message.str());
     }
@@ -1134,25 +1199,43 @@ class cpu_t {
         z = 0b1000'0000,
         n = 0b0100'0000,
         h = 0b0010'0000,
-        c = 0b0001'0000
+        c = 0b0001'0000,
     };
+    // The bits of F that hold flags; the low nibble always reads as zero.
+    static constexpr unsigned flag_register_mask = cpu_flag::z | cpu_flag::n | cpu_flag::h | cpu_flag::c;
+
+    // H flag of an 8-bit addition: carry out of bit 3.
+    [[nodiscard]] static constexpr bool half_carry(const unsigned lhs, const unsigned rhs,
+                                                   const unsigned carry = 0) noexcept {
+        return low_nibble(lhs) + low_nibble(rhs) + carry > nibble_mask;
+    }
+    // H flag of an 8-bit subtraction: borrow from bit 4.
+    [[nodiscard]] static constexpr bool half_borrow(const unsigned lhs, const unsigned rhs,
+                                                    const unsigned borrow = 0) noexcept {
+        return low_nibble(lhs) < low_nibble(rhs) + borrow;
+    }
+    // C flag of an 8-bit addition: the sum does not fit in a byte.
+    [[nodiscard]] static constexpr bool carries_out_of_byte(const unsigned sum) noexcept {
+        return sum > std::numeric_limits<u8>::max();
+    }
+
     template <flag_bits flag> void set_flag(const bool value) noexcept {
-        const u8 mask = static_cast<u8>(flag);
-        f = static_cast<u8>((f & static_cast<u8>(~mask)) | (value ? mask : 0));
+        const u8 mask = std::to_underlying(flag);
+        f = static_cast<u8>((unsigned{f} & ~unsigned{mask}) | (value ? unsigned{mask} : 0u));
     }
     template <flag_bits flag> [[nodiscard]] bool get_flag() const noexcept {
-        return (f & static_cast<u8>(flag)) != 0;
+        return (f & std::to_underlying(flag)) != 0;
     }
 
     template <r16 R> [[nodiscard]] u16 read() const noexcept {
         if constexpr (R == r16::AF) {
-            return (static_cast<u16>(a) << 8) | f;
+            return make_u16(a, f);
         } else if constexpr (R == r16::BC) {
-            return (static_cast<u16>(b) << 8) | c;
+            return make_u16(b, c);
         } else if constexpr (R == r16::DE) {
-            return (static_cast<u16>(d) << 8) | e;
+            return make_u16(d, e);
         } else if constexpr (R == r16::HL) {
-            return (static_cast<u16>(h) << 8) | l;
+            return make_u16(h, l);
         } else if constexpr (R == r16::SP) {
             return sp;
         } else {
@@ -1163,16 +1246,16 @@ class cpu_t {
 
     template <r16 R> void write(const u16 value) noexcept {
         if constexpr (R == r16::AF) {
-            a = static_cast<u8>(value >> 8);
-            f = static_cast<u8>(value & 0xF0);
+            a = high_byte(value);
+            f = static_cast<u8>(value & flag_register_mask);
         } else if constexpr (R == r16::BC) {
-            b = static_cast<u8>(value >> 8);
+            b = high_byte(value);
             c = static_cast<u8>(value);
         } else if constexpr (R == r16::DE) {
-            d = static_cast<u8>(value >> 8);
+            d = high_byte(value);
             e = static_cast<u8>(value);
         } else if constexpr (R == r16::HL) {
-            h = static_cast<u8>(value >> 8);
+            h = high_byte(value);
             l = static_cast<u8>(value);
         } else if constexpr (R == r16::SP) {
             sp = value;
@@ -1195,8 +1278,8 @@ class cpu_t {
     // STOP either performs an armed CGB speed switch (KEY1 bit 0), after
     // which the bus pauses the CPU, or enters STOP mode.
     void enter_stop() noexcept {
-        if (bus.speed_switch_armed()) {
-            bus.perform_speed_switch();
+        if (bus().speed_switch_armed()) {
+            bus().perform_speed_switch();
         } else {
             stopped = true;
         }
@@ -1243,44 +1326,44 @@ class cpu_t {
     // is_cycle_visible_instruction() is true is executed by the staged path
     // instead and never reaches this function.
     void execute_register_instruction(const u8 opcode) {
-        if (opcode >= 0x40 && opcode <= 0x7F && opcode != 0x76) { // LD r,r
-            write_register_index((opcode >> 3u) & 7, read_register_index(opcode & 7u));
+        if (opcode >= opcodes::ld_r_r_first && opcode <= opcodes::ld_r_r_last && opcode != opcodes::halt) { // LD r,r
+            write_register_index(opcode_y(opcode), read_register_index(opcode_z(opcode)));
             advance_pc<>();
             return;
         }
-        if (opcode >= 0x80 && opcode <= 0xBF) { // ADD/ADC/SUB/SBC/AND/XOR/OR/CP A,r
-            apply_alu((opcode >> 3u) & 7, read_register_index(opcode & 7u));
+        if (opcode >= opcodes::alu_a_r_first && opcode <= opcodes::alu_a_r_last) { // ADD/ADC/SUB/SBC/AND/XOR/OR/CP A,r
+            apply_alu(opcode_y(opcode), read_register_index(opcode_z(opcode)));
             advance_pc<>();
             return;
         }
-        if ((opcode & 0xC7u) == 0x04 || (opcode & 0xC7u) == 0x05) { // INC r / DEC r
-            const unsigned target = (opcode >> 3u) & 7;
+        if (opcodes::in_r8_family(opcode, opcodes::inc_r) || opcodes::in_r8_family(opcode, opcodes::dec_r)) {
+            const unsigned target = opcode_y(opcode);
             const bool increment = (opcode & 1u) == 0;
             const u8 value = read_register_index(target);
             const u8 result = static_cast<u8>(increment ? value + 1 : value - 1);
             set_flag<flag_bits::z>(result == 0);
             set_flag<flag_bits::n>(!increment);
-            set_flag<flag_bits::h>(increment ? (value & 0x0F) == 0x0F : (value & 0x0F) == 0);
+            set_flag<flag_bits::h>(increment ? half_carry(value, 1u) : half_borrow(value, 1u));
             write_register_index(target, result);
             advance_pc<>();
             return;
         }
         switch (opcode) {
-        case 0x00: // NOP
+        case opcodes::nop:
             advance_pc<>();
             break;
-        case 0x03: // INC rr
-        case 0x13:
-        case 0x23:
-        case 0x33:
-        case 0x0B: // DEC rr
-        case 0x1B:
-        case 0x2B:
-        case 0x3B: {
-            const unsigned pair = (opcode >> 4u) & 3;
+        case opcodes::inc_bc:
+        case opcodes::inc_de:
+        case opcodes::inc_hl:
+        case opcodes::inc_sp:
+        case opcodes::dec_bc:
+        case opcodes::dec_de:
+        case opcodes::dec_hl:
+        case opcodes::dec_sp: {
+            const unsigned pair = opcode_p(opcode);
             const u16 before = read_register_pair_index(pair);
             write_register_pair_index(
-                pair, static_cast<u16>((opcode & 0x08u) == 0 ? before + 1 : before - 1));
+                pair, static_cast<u16>(opcode_q(opcode) == 0 ? before + 1 : before - 1));
             // The 16-bit increment/decrement unit of the CPU drives the
             // address bus during the second machine cycle of the instruction,
             // even though the instruction performs no memory access of its
@@ -1289,74 +1372,83 @@ class cpu_t {
             advance_pc<>();
             break;
         }
-        case 0x09: // ADD HL,rr
-        case 0x19:
-        case 0x29:
-        case 0x39: {
+        case opcodes::add_hl_bc:
+        case opcodes::add_hl_de:
+        case opcodes::add_hl_hl:
+        case opcodes::add_hl_sp: {
+            // H is the carry out of bit 11.
+            constexpr unsigned low_12_bits = 0x0FFFu;
             const u16 lhs = read<r16::HL>();
-            const u16 rhs = read_register_pair_index((opcode >> 4u) & 3);
+            const u16 rhs = read_register_pair_index(opcode_p(opcode));
             const std::uint32_t result =
                 static_cast<std::uint32_t>(lhs) + static_cast<std::uint32_t>(rhs);
             // Z is unaffected.
             set_flag<flag_bits::n>(false);
-            set_flag<flag_bits::h>(((lhs & 0x0FFF) + (rhs & 0x0FFF)) > 0x0FFF);
-            set_flag<flag_bits::c>(result > 0xFFFF);
+            set_flag<flag_bits::h>(((lhs & low_12_bits) + (rhs & low_12_bits)) > low_12_bits);
+            set_flag<flag_bits::c>(result > std::numeric_limits<u16>::max());
             write<r16::HL>(static_cast<u16>(result));
             advance_pc<>();
             break;
         }
-        case 0x07: // RLCA
-        case 0x0F: // RRCA
-        case 0x17: // RLA
-        case 0x1F: // RRA
-            rotate_accumulator((opcode & 0x10u) != 0, (opcode & 0x08u) == 0);
+        case opcodes::rlca:
+            rotate_accumulator(false, true);
             break;
-        case 0x27: // DAA
+        case opcodes::rrca:
+            rotate_accumulator(false, false);
+            break;
+        case opcodes::rla:
+            rotate_accumulator(true, true);
+            break;
+        case opcodes::rra:
+            rotate_accumulator(true, false);
+            break;
+        case opcodes::daa:
             decimal_adjust_accumulator();
             break;
-        case 0x2F: // CPL
+        case opcodes::cpl:
             a = static_cast<u8>(~a);
             set_flag<flag_bits::n>(true);
             set_flag<flag_bits::h>(true);
             advance_pc<>();
             break;
-        case 0x37: // SCF
+        case opcodes::scf:
             set_flag<flag_bits::n>(false);
             set_flag<flag_bits::h>(false);
             set_flag<flag_bits::c>(true);
             advance_pc<>();
             break;
-        case 0x3F: // CCF
+        case opcodes::ccf:
             set_flag<flag_bits::n>(false);
             set_flag<flag_bits::h>(false);
             set_flag<flag_bits::c>(!get_flag<flag_bits::c>());
             advance_pc<>();
             break;
-        case 0x76: // HALT
+        case opcodes::halt:
             halt();
             break;
-        case 0xE9: { // JP HL
+        case opcodes::jp_hl: {
             const u16 target = read<r16::HL>();
             advance_pc<>();
             pc = target;
             break;
         }
-        case 0xF3: // DI
+        case opcodes::di:
             ime = false;
             ime_enable_delay = 0;
             advance_pc<>();
             break;
-        case 0xF9: // LD SP,HL
+        case opcodes::ld_sp_hl:
             sp = read<r16::HL>();
             advance_pc<>();
             break;
-        case 0xFB: // EI
+        case opcodes::ei:
             // IME becomes enabled after the instruction following EI.
             // Do not postpone an already pending EI when EI instructions are
             // consecutive: the first EI takes effect after the second
             // instruction.
-            if (!ime && ime_enable_delay == 0)
+            if (!ime && ime_enable_delay == 0) {
                 ime_enable_delay = 2;
+            }
             advance_pc<>();
             break;
         default:
@@ -1368,11 +1460,11 @@ class cpu_t {
 
     void rotate_accumulator(const bool through_carry, const bool left) noexcept {
         const u8 value = a;
-        const bool outgoing = left ? (value & 0x80) != 0 : (value & 1) != 0;
+        const bool outgoing = left ? (value & byte_msb) != 0 : (value & 1u) != 0;
         const u8 incoming =
             static_cast<u8>(through_carry ? get_flag<flag_bits::c>() : outgoing);
-        a = left ? static_cast<u8>((value << 1) | incoming)
-                 : static_cast<u8>((value >> 1) | (incoming << 7));
+        a = left ? static_cast<u8>((unsigned{value} << 1u) | incoming)
+                 : static_cast<u8>((unsigned{value} >> 1u) | (incoming != 0 ? byte_msb : 0u));
         // Unlike the CB prefixed rotates, the accumulator rotates always
         // clear Z.
         set_flag<flag_bits::z>(false);
@@ -1383,28 +1475,34 @@ class cpu_t {
     }
 
     void decimal_adjust_accumulator() noexcept {
+        // A BCD digit above 9, or a carry out of it, is corrected by adding
+        // (or subtracting) 6 to that digit.
+        constexpr unsigned low_digit_adjust = 0x06u;
+        constexpr unsigned high_digit_adjust = 0x60u;
+        constexpr unsigned max_bcd_digit = 0x09u;
+        constexpr unsigned max_bcd_byte = 0x99u;
         u8 value = a;
-        u8 adjustment = 0;
+        unsigned adjustment = 0;
 
         if (get_flag<flag_bits::n>()) {
             // Previous operation was subtraction.
             if (get_flag<flag_bits::h>()) {
-                adjustment |= 0x06;
+                adjustment |= low_digit_adjust;
             }
 
             if (get_flag<flag_bits::c>()) {
-                adjustment |= 0x60;
+                adjustment |= high_digit_adjust;
             }
 
             value = static_cast<u8>(value - adjustment);
         } else {
             // Previous operation was addition.
-            if (get_flag<flag_bits::h>() || (value & 0x0F) > 0x09) {
-                adjustment |= 0x06;
+            if (get_flag<flag_bits::h>() || low_nibble(value) > max_bcd_digit) {
+                adjustment |= low_digit_adjust;
             }
 
-            if (get_flag<flag_bits::c>() || value > 0x99) {
-                adjustment |= 0x60;
+            if (get_flag<flag_bits::c>() || value > max_bcd_byte) {
+                adjustment |= high_digit_adjust;
                 set_flag<flag_bits::c>(true);
             }
 
@@ -1422,7 +1520,7 @@ class cpu_t {
     void halt() noexcept {
         // With IME=0 and an interrupt already pending, HALT does not halt
         // the CPU; the byte after HALT is then read twice (HALT bug).
-        const bool pending = (bus.interrupt_flags() & bus.interrupt_enable()) != 0;
+        const bool pending = (bus().interrupt_flags() & bus().interrupt_enable()) != 0;
         const bool trigger_halt_bug = !ime && pending;
         if (!trigger_halt_bug) {
             halted = true;

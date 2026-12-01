@@ -1,8 +1,11 @@
 #ifndef GB_EMULATOR_CPU_TIMING_H
 #define GB_EMULATOR_CPU_TIMING_H
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+
+#include "operands.h"
 
 namespace gb {
 
@@ -42,7 +45,7 @@ struct opcode_timing {
 //
 // The machine cycle is counted from the opcode fetch, which is the first
 // machine cycle of the instruction.
-inline constexpr std::array<opcode_timing, 256> opcode_timings{{
+inline constexpr auto opcode_timings = std::to_array<opcode_timing>({
         {1, 1, 0, 0},
         {3, 3, 0, 0},
         {2, 2, 0, 2},
@@ -299,12 +302,13 @@ inline constexpr std::array<opcode_timing, 256> opcode_timings{{
         {0, 0, 0, 0},
         {2, 2, 0, 0},
         {4, 4, 0, 12},
-}};
+});
+static_assert(opcode_timings.size() == opcode_count);
 
 // The timing of the operations of the CB prefix, indexed by the operation
 // opcode. The prefix itself is the first machine cycle of the instruction, so
 // the entry holds the duration of the whole instruction.
-inline constexpr std::array<opcode_timing, 256> cb_opcode_timings{{
+inline constexpr auto cb_opcode_timings = std::to_array<opcode_timing>({
         {2, 0, 0, 0},
         {2, 0, 0, 0},
         {2, 0, 0, 0},
@@ -561,31 +565,37 @@ inline constexpr std::array<opcode_timing, 256> cb_opcode_timings{{
         {2, 0, 0, 0},
         {4, 0, 4, 8},
         {2, 0, 0, 0},
-}};;
+});
+static_assert(cb_opcode_timings.size() == opcode_count);
 
 // Compile-time validation of the timing tables.
 consteval bool validate_timing_tables() noexcept {
-    for (std::size_t i = 0; i < opcode_timings.size(); ++i) {
-        const auto& t = opcode_timings[i];
+    for (const auto& t : opcode_timings) {
         if (t.machine_cycles == 0) {
-            if (!(t.not_taken_machine_cycles == 0 && t.read_mask == 0 && t.write_mask == 0)) {
+            if (t.not_taken_machine_cycles != 0 || t.read_mask != 0 || t.write_mask != 0) {
                 return false;
             }
         } else {
-            if (!(t.machine_cycles >= 1)) return false;
-            if ((t.read_mask & ~((1u << t.machine_cycles) - 1u)) != 0) return false;
-            if ((t.write_mask & ~((1u << t.machine_cycles) - 1u)) != 0) return false;
+            if (!(t.machine_cycles >= 1)) {
+                return false;
+            }
+            if ((t.read_mask & ~((1u << t.machine_cycles) - 1u)) != 0) {
+                return false;
+            }
+            if ((t.write_mask & ~((1u << t.machine_cycles) - 1u)) != 0) {
+                return false;
+            }
             if (t.not_taken_machine_cycles != 0 &&
-                !(t.not_taken_machine_cycles <= t.machine_cycles)) return false;
+                !(t.not_taken_machine_cycles <= t.machine_cycles)) {
+                return false;
+            }
         }
     }
-    for (std::size_t i = 0; i < cb_opcode_timings.size(); ++i) {
-        const auto& t = cb_opcode_timings[i];
-        if (!(t.machine_cycles >= 1)) return false;
-        if ((t.read_mask & ~((1u << t.machine_cycles) - 1u)) != 0) return false;
-        if ((t.write_mask & ~((1u << t.machine_cycles) - 1u)) != 0) return false;
-    }
-    return true;
+    return std::ranges::all_of(cb_opcode_timings, [](const auto& t) {
+        return t.machine_cycles >= 1 &&
+               (t.read_mask & ~((1u << t.machine_cycles) - 1u)) == 0 &&
+               (t.write_mask & ~((1u << t.machine_cycles) - 1u)) == 0;
+    });
 }
 
 static_assert([] {

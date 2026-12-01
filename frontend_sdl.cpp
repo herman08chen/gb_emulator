@@ -4,6 +4,7 @@
 #include "implementation/debugger.h"
 #include "implementation/debugger_ui.h"
 #include "implementation/emulator.h"
+#include "implementation/hardware.h"
 #include "implementation/hex_util.h"
 
 #include <SDL3/SDL.h>
@@ -13,6 +14,7 @@
 #include <chrono>
 #include <ctime>
 #include <format>
+#include <numeric>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -30,28 +32,78 @@ namespace {
 
 // ---------------------------------------------------------------- layout --
 // Everything is drawn on a fixed logical canvas that SDL letterboxes into the
-// window: the toolbar strip on top and a 640x576 content area below it (the
-// 160x144 LCD at 4x, the 80x72-character debugger panel or the VRAM viewer).
+// window: the 640x576 content area (the 160x144 LCD at 4x, the
+// 80x72-character debugger panel or the VRAM viewer) fills it. The menu is
+// completely hidden until Alt or F9 opens it; the open menu bar is drawn over
+// the top of the content, so the picture never moves.
 constexpr float canvas_width = 640.0f;
-constexpr float toolbar_height = 32.0f;
 constexpr float content_height = 576.0f;
-constexpr float canvas_height = toolbar_height + content_height;
+constexpr float canvas_height = content_height;
+constexpr float content_top = 0.0f;
+// The open menu bar: the category buttons and a status line below them.
+constexpr float menu_bar_height = 32.0f;
 constexpr float glyph = 8.0f; // SDL_RenderDebugText's fixed 8x8 font
+constexpr float toolbar_left = 3.0f;
 constexpr float button_top = 3.0f;
 constexpr float button_height = 16.0f;
 constexpr float button_padding = 4.0f;
 constexpr float button_gap = 2.0f;
+// Text is vertically centred in a button.
+constexpr float button_text_top = (button_height - glyph) / 2.0f;
+// Gap between the last menu bar button and the key hint after it.
+constexpr float hint_gap = glyph;
+constexpr float status_left = 4.0f;
 constexpr float status_top = 22.0f;
+// While the menu is closed, a new status message shows for status_lifetime
+// in a strip along the bottom of the screen, then disappears.
+constexpr float status_toast_padding = 2.0f;
+constexpr float status_toast_height = glyph + (2.0f * status_toast_padding);
+constexpr float menu_row_height = 12.0f;
+constexpr float menu_box_padding = 2.0f;
+constexpr float menu_text_inset = 6.0f;
+// Menu lists have a one-pixel border on every side.
+constexpr float menu_border_width = 1.0f;
+constexpr float menu_borders = 2.0f * menu_border_width; // left + right, top + bottom
+// Menu entry columns: "* " check mark before the label, " >" submenu marker
+// at the right edge.
+constexpr float check_column_width = 2.0f * glyph;
+constexpr float submenu_column_width = 2.0f * glyph;
 constexpr int state_slots = 4;
 constexpr std::array<int, 3> speeds{1, 2, 4};
 constexpr auto status_lifetime = std::chrono::seconds(5);
 
 // VRAM viewer: 384 tiles per bank in a 16-tile-wide grid, two banks side by
 // side (bank 1 only exists on a CGB), drawn at 2x.
+constexpr int tile_px = static_cast<int>(tiles::size_px);
+constexpr int vram_tiles = static_cast<int>(tiles::per_bank);
 constexpr int vram_tiles_per_row = 16;
-constexpr int vram_bank_width = vram_tiles_per_row * 8;      // 128
-constexpr int vram_bank_height = (384 / vram_tiles_per_row) * 8; // 192
-constexpr int vram_texture_width = (2 * vram_bank_width) + 8;    // gap between banks
+constexpr int vram_bank_width = vram_tiles_per_row * tile_px;                 // 128
+constexpr int vram_bank_height = (vram_tiles / vram_tiles_per_row) * tile_px; // 192
+constexpr int vram_bank_gap = 8;
+constexpr int vram_texture_width = (2 * vram_bank_width) + vram_bank_gap;
+constexpr float vram_scale = 2.0f;
+// Vertical layout below the toolbar: the title line, the tile image, then
+// two info lines at these offsets below the image.
+constexpr float vram_title_top = 8.0f;
+constexpr float vram_image_top = 24.0f;
+constexpr float vram_registers_gap = 12.0f;
+constexpr float vram_note_gap = 28.0f;
+constexpr float vram_info_max_left = 56.0f; // the info lines are wider than one bank
+constexpr std::uint32_t vram_background = 0x202228FFu; // RGBA
+
+// RGBA8888 pixels as SDL_PIXELFORMAT_RGBA8888 stores them in a 32-bit word.
+constexpr unsigned rgba_red_shift = 24;
+constexpr unsigned rgba_green_shift = 16;
+constexpr unsigned rgba_blue_shift = 8;
+constexpr std::uint32_t rgba_opaque = SDL_ALPHA_OPAQUE;
+// CGB colours are RGB555: red in bits 0-4, green 5-9, blue 10-14.
+constexpr unsigned rgb555_green_shift = 5;
+constexpr unsigned rgb555_blue_shift = 10;
+
+// One frame of T-cycles (Pan Docs: 154 lines of 456 dots).
+constexpr std::uint64_t frame_cycles = gb::timing::dots_per_frame;
+// Page Up/Down in the debugger's memory view: 16 rows of 16 bytes.
+constexpr int memory_page_rows = 16;
 
 struct sdl_session {
     ~sdl_session() noexcept {
@@ -168,8 +220,8 @@ void SDLCALL dialog_callback(void* userdata, const char* const* files, int /*fil
     dialog_result result{request->kind, std::nullopt, {}};
     if (files == nullptr) {
         result.error = SDL_GetError();
-    } else if (files[0] != nullptr) {
-        result.path = std::filesystem::path(files[0]);
+    } else if (*files != nullptr) { // first entry of SDL's null-terminated list
+        result.path = std::filesystem::path(*files);
     }
     const std::scoped_lock lock(request->mailbox->mutex);
     request->mailbox->results.push_back(std::move(result));
@@ -202,27 +254,50 @@ enum class view_mode { game, debugger, vram };
 enum class action {
     open_rom,
     boot_rom,
-    reset,
+    screenshot,
+    quit,
     pause,
-    step,
+    reset,
+    speed,     // cycle the speed (Tab)
+    set_speed, // value: index into speeds
+    set_model, // value: 0 auto, 1 DMG, 2 CGB
+    mute,
     save_state,
     load_state,
-    slot,
-    speed,
-    mute,
-    model,
-    screenshot,
+    set_slot, // value: slot number
     debugger,
     vram,
+    step,
+    clear_breakpoints,
 };
 
-struct button_t {
-    action id;
+// One entry of the menu tree. The top layer is the menu bar (the categories),
+// each category opens a drop-down list, and an entry with children opens a
+// further submenu beside it. The tree is rebuilt from the current state each
+// time it is needed, but its shape never changes, so a path of indices into
+// it stays valid from frame to frame.
+struct menu_node {
     std::string label;
-    bool enabled;
-    bool active;   // drawn as switched on
-    int width;     // in characters: fixed, so buttons never move when a label changes
-    SDL_FRect rect{};
+    std::string hint; // shortcut or note, drawn right-aligned
+    action id{action::quit};
+    int value{};
+    bool enabled{true};
+    bool checked{};
+    std::vector<menu_node> children;
+};
+
+// What the mouse is over. level -1: nothing, -2: the closed-menu button,
+// 0: a category on the bar, d >= 1: entry `index` of the list at depth d.
+struct menu_hit {
+    int level{-1};
+    int index{-1};
+    bool operator==(const menu_hit&) const = default;
+};
+
+// An open list: its box and one rectangle per entry.
+struct menu_list_layout {
+    SDL_FRect box{};
+    std::vector<SDL_FRect> rows;
 };
 
 struct color {
@@ -236,6 +311,12 @@ constexpr color button_active{48, 104, 72};
 constexpr color text_normal{232, 232, 232};
 constexpr color text_disabled{120, 122, 130};
 constexpr color text_status{170, 200, 230};
+constexpr color menu_bg{50, 53, 61};
+constexpr color menu_border{96, 102, 118};
+constexpr color panel_text{210, 210, 210};
+constexpr color panel_title_text{160, 220, 255};
+constexpr color panel_highlight_bg{30, 60, 40};
+constexpr color panel_highlight_text{140, 255, 140};
 
 class frontend_t {
   public:
@@ -262,7 +343,11 @@ class frontend_t {
     bool muted_{};
     float mouse_x_{-1.0f};
     float mouse_y_{-1.0f};
-    std::optional<action> pressed_;
+    bool quit_{};
+    bool menu_open_{};
+    bool alt_armed_{};          // Alt went down with no other key since
+    std::vector<int> menu_path_; // see menu_path_ notes in frontend_t::menu_lists()
+    std::optional<menu_hit> pressed_;
     std::string status_;
     std::chrono::steady_clock::time_point status_time_{};
     std::shared_ptr<dialog_mailbox> dialogs_{std::make_shared<dialog_mailbox>()};
@@ -289,9 +374,21 @@ class frontend_t {
         status_time_ = std::chrono::steady_clock::now();
     }
 
-    [[nodiscard]] std::vector<button_t> buttons() const;
-    void trigger(action id);
-    void handle_key(const SDL_KeyboardEvent& key, bool& quit);
+    // ---- menu
+    [[nodiscard]] std::vector<menu_node> menu_tree() const;
+    [[nodiscard]] std::vector<SDL_FRect> menu_bar_rects(const std::vector<menu_node>& tree) const;
+    [[nodiscard]] std::vector<menu_list_layout> menu_lists(const std::vector<menu_node>& tree) const;
+    [[nodiscard]] menu_hit menu_hit_test(float x, float y) const;
+    [[nodiscard]] const menu_node* menu_node_at(const std::vector<menu_node>& tree, std::size_t depth) const;
+    void open_menu(bool from_keyboard);
+    void close_menu();
+    void menu_key(SDL_Scancode key);
+    void menu_hover(const menu_hit& hit);
+    void menu_mouse(const SDL_MouseButtonEvent& button);
+    void activate(const menu_node& node);
+
+    void trigger(action id, int value = 0);
+    void handle_key(const SDL_KeyboardEvent& key);
     void handle_debug_key(SDL_Scancode key, SDL_Keymod mod);
     void poll_dialogs();
     void load_rom(const std::filesystem::path& path);
@@ -303,7 +400,11 @@ class frontend_t {
     void run_emulation();
 
     void draw();
-    void draw_toolbar();
+    void draw_menu_bar();
+    void draw_status_toast() const;
+    [[nodiscard]] bool status_fresh() const;
+    [[nodiscard]] static std::string fit_status_line(std::string line);
+    void draw_menus();
     void draw_text(float x, float y, const std::string& text, color c) const;
     void fill(const SDL_FRect& rect, color c) const;
     void update_lcd_pixels();
@@ -325,7 +426,7 @@ frontend_t::frontend_t(emulator_t& emulator, frontend_options_t options)
         }
     }
     set_status(rom_loaded() ? "Loaded " + rom_path_.filename().string()
-                            : "Open a ROM: Open button, Ctrl+O, or drop a file on the window");
+                            : "Open a ROM: Ctrl+O, the File menu (Alt or F9), or drop a file here");
 }
 
 frontend_t::~frontend_t() {
@@ -343,39 +444,337 @@ frontend_t::~frontend_t() {
     }
 }
 
-std::vector<button_t> frontend_t::buttons() const {
+// ------------------------------------------------------------------ menu --
+// A leaf entry, which runs an action, and an entry that opens a submenu.
+menu_node item(std::string label, std::string hint, const action id, const int value = 0, const bool enabled = true,
+               const bool checked = false) {
+    return menu_node{std::move(label), std::move(hint), id, value, enabled, checked, {}};
+}
+menu_node submenu(std::string label, std::vector<menu_node> children, const bool enabled = true) {
+    return menu_node{std::move(label), {}, action::quit, 0, enabled, false, std::move(children)};
+}
+
+std::vector<menu_node> frontend_t::menu_tree() const {
     const bool rom = rom_loaded();
     const bool paused = debugger_.paused();
     using pref = emulator_t::model_preference;
-    const char* model = "Auto";
-    if (emulator_.preferred_model() == pref::dmg) {
-        model = "DMG";
-    } else if (emulator_.preferred_model() == pref::cgb) {
-        model = "CGB";
+    const auto model = emulator_.preferred_model();
+
+    std::vector<menu_node> speed;
+    speed.reserve(speeds.size());
+    for (std::size_t i = 0; i < speeds.size(); ++i) {
+        speed.push_back(item(std::format("{}x", speeds.at(i)), i == 0 ? "" : "no sound", action::set_speed,
+                             static_cast<int>(i), true, i == speed_index_));
     }
-    std::vector<button_t> list{
-        {action::open_rom, "Open", true, false, 4},
-        {action::boot_rom, "Boot", true, boot_loaded_, 4},
-        {action::reset, "Reset", rom, false, 5},
-        {action::pause, paused ? "Run" : "Pause", rom, paused, 5},
-        {action::step, "Step", rom && paused, false, 4},
-        {action::save_state, "Save", rom, false, 4},
-        {action::load_state, "Load", rom, false, 4},
-        {action::slot, std::format("Slot {}", slot_), rom, false, 6},
-        {action::speed, std::format("{}x", speeds.at(speed_index_)), true, speed_index_ != 0, 2},
-        {action::mute, "Mute", true, muted_, 4},
-        {action::model, model, true, false, 4},
-        {action::screenshot, "Shot", rom, false, 4},
-        {action::debugger, "Debug", true, view_ == view_mode::debugger, 5},
-        {action::vram, "VRAM", true, view_ == view_mode::vram, 4},
+    std::vector<menu_node> slots;
+    for (int i = 1; i <= state_slots; ++i) {
+        const bool used = rom && std::filesystem::exists(state_path(i));
+        slots.push_back(item(std::format("Slot {}", i), used ? "saved" : "empty", action::set_slot, i, true, i == slot_));
+    }
+    return {
+        submenu("File", {
+            item("Open ROM...", "Ctrl+O", action::open_rom),
+            item(boot_loaded_ ? "Disable boot ROM" : "Load boot ROM...", "", action::boot_rom),
+            item("Screenshot", "", action::screenshot, 0, rom),
+            item("Quit", "", action::quit),
+        }),
+        submenu("Emulation", {
+            item(paused ? "Run" : "Pause", "P", action::pause, 0, rom),
+            item("Reset", "", action::reset, 0, rom),
+            submenu(std::format("Speed ({}x)", speeds.at(speed_index_)), std::move(speed)),
+            submenu("Model", {
+                item("Auto", "", action::set_model, 0, true, model == pref::automatic),
+                item("DMG", "", action::set_model, 1, true, model == pref::dmg),
+                item("CGB", "", action::set_model, 2, true, model == pref::cgb),
+            }),
+            item("Mute", "", action::mute, 0, true, muted_),
+        }),
+        submenu("State", {
+            item("Save state", "F2", action::save_state, 0, rom),
+            item("Load state", "F4", action::load_state, 0, rom),
+            submenu(std::format("Slot ({})", slot_), std::move(slots), rom),
+        }),
+        submenu("Debug", {
+            item("Debugger", "F1", action::debugger, 0, true, view_ == view_mode::debugger),
+            item("VRAM viewer", "", action::vram, 0, true, view_ == view_mode::vram),
+            item("Step", "", action::step, 0, rom && paused),
+            item("Clear breakpoints", "", action::clear_breakpoints, 0, !debugger_.breakpoints().empty()),
+        }),
     };
-    float x = 3.0f;
-    for (auto& button : list) {
-        const float width = (static_cast<float>(button.width) * glyph) + (2.0f * button_padding);
-        button.rect = SDL_FRect{x, button_top, width, button_height};
+}
+
+std::vector<SDL_FRect> frontend_t::menu_bar_rects(const std::vector<menu_node>& tree) const {
+    std::vector<SDL_FRect> rects;
+    float x = toolbar_left;
+    for (const auto& category : tree) {
+        const float width = (static_cast<float>(category.label.size()) * glyph) + (2.0f * button_padding);
+        rects.push_back(SDL_FRect{x, button_top, width, button_height});
         x += width + button_gap;
     }
-    return list;
+    return rects;
+}
+
+// menu_path_ describes what is open. Empty: only the bar, nothing selected.
+// Element 0 is the selected category. Element d (d >= 1) is the selected
+// entry of the list at depth d, the children of the entry at depth d - 1;
+// that list is shown because element d exists. Only the last element may be
+// -1, which shows a list with nothing selected in it.
+const menu_node* frontend_t::menu_node_at(const std::vector<menu_node>& tree, const std::size_t depth) const {
+    // The node whose children form the list at `depth` (depth >= 1).
+    const std::vector<menu_node>* list = &tree;
+    const menu_node* node = nullptr;
+    for (std::size_t d = 0; d < depth; ++d) {
+        if (d >= menu_path_.size() || menu_path_.at(d) < 0 ||
+            std::cmp_greater_equal(menu_path_.at(d), list->size())) {
+            return nullptr;
+        }
+        node = &list->at(static_cast<std::size_t>(menu_path_.at(d)));
+        list = &node->children;
+    }
+    return node;
+}
+
+std::vector<menu_list_layout> frontend_t::menu_lists(const std::vector<menu_node>& tree) const {
+    std::vector<menu_list_layout> lists;
+    const auto bar = menu_bar_rects(tree);
+    for (std::size_t depth = 1; depth < menu_path_.size(); ++depth) {
+        const menu_node* parent = menu_node_at(tree, depth);
+        if (parent == nullptr || parent->children.empty()) {
+            break;
+        }
+        std::size_t label_chars = 0;
+        std::size_t hint_chars = 0;
+        bool nested = false;
+        for (const auto& child : parent->children) {
+            label_chars = std::max(label_chars, child.label.size());
+            hint_chars = std::max(hint_chars, child.hint.size());
+            nested = nested || !child.children.empty();
+        }
+        // "* " check column, label, gap, hint, " >" submenu marker.
+        const std::size_t chars = 2 + label_chars + (hint_chars > 0 ? 2 + hint_chars : 0) + (nested ? 2 : 0);
+        const float width = (static_cast<float>(chars) * glyph) + (2.0f * menu_text_inset);
+        const float height = (static_cast<float>(parent->children.size()) * menu_row_height) + (2.0f * menu_box_padding);
+        float x = 0.0f;
+        float y = 0.0f;
+        if (depth == 1) {
+            const auto& category = bar.at(static_cast<std::size_t>(menu_path_.front()));
+            x = category.x;
+            y = menu_bar_height;
+        } else {
+            // Beside the entry that opened it, or on its left if that would
+            // leave the canvas.
+            const auto& outer = lists.back();
+            const auto& row = outer.rows.at(static_cast<std::size_t>(menu_path_.at(depth - 1)));
+            x = outer.box.x + outer.box.w - 1.0f;
+            if (x + width > canvas_width) {
+                x = outer.box.x - width + 1.0f;
+            }
+            y = row.y - menu_box_padding;
+        }
+        x = std::clamp(x, 0.0f, canvas_width - width);
+        y = std::clamp(y, 0.0f, canvas_height - height);
+        menu_list_layout list{SDL_FRect{x, y, width, height}, {}};
+        for (std::size_t i = 0; i < parent->children.size(); ++i) {
+            list.rows.push_back(SDL_FRect{
+                x + menu_border_width,
+                y + menu_box_padding + (static_cast<float>(i) * menu_row_height),
+                width - menu_borders,
+                menu_row_height,
+            });
+        }
+        lists.push_back(std::move(list));
+    }
+    return lists;
+}
+
+menu_hit frontend_t::menu_hit_test(const float x, const float y) const {
+    const auto inside = [x, y](const SDL_FRect& r) {
+        return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+    };
+    if (!menu_open_) {
+        return {}; // hidden: nothing to hit
+    }
+    const auto tree = menu_tree();
+    // Deepest list first: submenus are drawn over their parents.
+    const auto lists = menu_lists(tree);
+    for (std::size_t depth = lists.size(); depth > 0; --depth) {
+        const auto& list = lists.at(depth - 1);
+        for (std::size_t i = 0; i < list.rows.size(); ++i) {
+            if (inside(list.rows.at(i))) {
+                return menu_hit{static_cast<int>(depth), static_cast<int>(i)};
+            }
+        }
+        if (inside(list.box)) {
+            return menu_hit{static_cast<int>(depth), -1}; // the border
+        }
+    }
+    const auto bar = menu_bar_rects(tree);
+    for (std::size_t i = 0; i < bar.size(); ++i) {
+        if (inside(bar.at(i))) {
+            return menu_hit{0, static_cast<int>(i)};
+        }
+    }
+    return {};
+}
+
+void frontend_t::open_menu(const bool from_keyboard) {
+    menu_open_ = true;
+    menu_path_.clear();
+    if (from_keyboard) {
+        menu_path_.push_back(0);
+    }
+    // The menu takes the keyboard: no game button may stay held.
+    release_keys(emulator_);
+}
+
+void frontend_t::close_menu() {
+    menu_open_ = false;
+    menu_path_.clear();
+    pressed_.reset();
+}
+
+void frontend_t::activate(const menu_node& node) {
+    if (!node.enabled || !node.children.empty()) {
+        return;
+    }
+    close_menu();
+    trigger(node.id, node.value);
+}
+
+void frontend_t::menu_key(const SDL_Scancode key) {
+    const auto tree = menu_tree();
+    const auto categories = static_cast<int>(tree.size());
+    if (menu_path_.empty()) {
+        if (key == SDL_SCANCODE_ESCAPE) {
+            close_menu();
+            return;
+        }
+        menu_path_.push_back(0);
+        if (key == SDL_SCANCODE_LEFT || key == SDL_SCANCODE_RIGHT) {
+            return; // the first press only selects the first category
+        }
+    }
+    const std::size_t depth = menu_path_.size() - 1; // the level being navigated
+    const menu_node* selected = nullptr;
+    int list_size = categories;
+    if (depth >= 1) {
+        const menu_node* parent = menu_node_at(tree, depth);
+        list_size = parent != nullptr ? static_cast<int>(parent->children.size()) : 0;
+        if (menu_path_.back() >= 0 && menu_path_.back() < list_size && parent != nullptr) {
+            selected = &parent->children.at(static_cast<std::size_t>(menu_path_.back()));
+        }
+    } else {
+        selected = &tree.at(static_cast<std::size_t>(menu_path_.front()));
+    }
+    const auto switch_category = [&](const int step) {
+        const int next = (menu_path_.front() + step + categories) % categories;
+        const bool dropped = menu_path_.size() >= 2;
+        menu_path_ = dropped ? std::vector<int>{next, 0} : std::vector<int>{next};
+    };
+    const auto open_children = [&] {
+        if (selected != nullptr && selected->enabled && !selected->children.empty()) {
+            menu_path_.push_back(0);
+            return true;
+        }
+        return false;
+    };
+    switch (key) {
+    case SDL_SCANCODE_ESCAPE:
+        menu_path_.pop_back();
+        if (menu_path_.empty()) {
+            close_menu();
+        }
+        break;
+    case SDL_SCANCODE_LEFT:
+        if (depth >= 2) {
+            menu_path_.pop_back();
+        } else {
+            switch_category(-1);
+        }
+        break;
+    case SDL_SCANCODE_RIGHT:
+        if (depth == 0 || !open_children()) {
+            switch_category(1);
+        }
+        break;
+    case SDL_SCANCODE_DOWN:
+    case SDL_SCANCODE_UP:
+        if (depth == 0) {
+            (void)open_children();
+        } else if (list_size > 0) {
+            const int step = key == SDL_SCANCODE_DOWN ? 1 : -1;
+            int from = menu_path_.back();
+            if (from < 0) {
+                from = step > 0 ? -1 : 0;
+            }
+            menu_path_.back() = (from + step + list_size) % list_size;
+        }
+        break;
+    case SDL_SCANCODE_RETURN:
+    case SDL_SCANCODE_KP_ENTER:
+    case SDL_SCANCODE_SPACE:
+        if (!open_children() && depth >= 1 && selected != nullptr) {
+            const menu_node chosen = *selected; // activate() rebuilds nothing, but closes the path
+            activate(chosen);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+void frontend_t::menu_hover(const menu_hit& hit) {
+    if (hit.level == 0) {
+        if (menu_path_.size() >= 2 && menu_path_.front() != hit.index) {
+            menu_path_ = {hit.index, -1}; // a drop-down is open: follow the mouse
+        } else if (menu_path_.size() <= 1) {
+            menu_path_ = {hit.index};
+        }
+        return;
+    }
+    if (hit.level < 1 || hit.index < 0) {
+        return;
+    }
+    const auto depth = static_cast<std::size_t>(hit.level);
+    if (menu_path_.size() > depth && menu_path_.at(depth) == hit.index) {
+        return; // already selected: keep any submenu it opened
+    }
+    menu_path_.resize(depth + 1);
+    menu_path_.at(depth) = hit.index;
+    const auto tree = menu_tree();
+    if (const menu_node* parent = menu_node_at(tree, depth); parent != nullptr) {
+        const auto& entry = parent->children.at(static_cast<std::size_t>(hit.index));
+        if (entry.enabled && !entry.children.empty()) {
+            menu_path_.push_back(-1);
+        }
+    }
+}
+
+void frontend_t::menu_mouse(const SDL_MouseButtonEvent& button) {
+    const auto hit = menu_hit_test(button.x, button.y);
+    if (button.down) {
+        pressed_ = hit;
+        if (hit.level == -1) {
+            if (menu_open_) {
+                close_menu(); // a click outside the menu dismisses it
+            }
+        } else if (hit.level == 0) {
+            const bool same = menu_path_.size() >= 2 && menu_path_.front() == hit.index;
+            menu_path_ = same ? std::vector<int>{hit.index} : std::vector<int>{hit.index, -1};
+        } else {
+            menu_hover(hit);
+        }
+        return;
+    }
+    // A click: press and release on the same entry.
+    if (menu_open_ && pressed_ == hit && hit.level >= 1 && hit.index >= 0) {
+        const auto tree = menu_tree();
+        if (const menu_node* parent = menu_node_at(tree, static_cast<std::size_t>(hit.level)); parent != nullptr) {
+            const menu_node chosen = parent->children.at(static_cast<std::size_t>(hit.index));
+            activate(chosen);
+        }
+    }
+    pressed_.reset();
 }
 
 void frontend_t::set_view(const view_mode mode) {
@@ -461,7 +860,8 @@ void frontend_t::save_screenshot() {
     const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     std::tm local{};
     localtime_r(&now, &local);
-    std::array<char, 32> stamp{};
+    constexpr std::size_t stamp_capacity = 32; // "YYYYMMDD-HHMMSS" and the terminator fit
+    std::array<char, stamp_capacity> stamp{};
     (void)std::strftime(stamp.data(), stamp.size(), "%Y%m%d-%H%M%S", &local);
     path /= rom_path_.stem().string() + "-" + stamp.data() + ".png";
     SDL_Surface* surface =
@@ -475,7 +875,7 @@ void frontend_t::save_screenshot() {
     set_status(ok ? "Screenshot saved: " + path.string() : std::string("Screenshot failed: ") + SDL_GetError());
 }
 
-void frontend_t::trigger(const action id) {
+void frontend_t::trigger(const action id, const int value) {
     switch (id) {
     case action::open_rom:
         open_file_dialog(window_, dialogs_, dialog_kind::rom, dialog_start());
@@ -491,6 +891,12 @@ void frontend_t::trigger(const action id) {
         } else {
             open_file_dialog(window_, dialogs_, dialog_kind::boot_rom, dialog_start());
         }
+        break;
+    case action::screenshot:
+        save_screenshot();
+        break;
+    case action::quit:
+        quit_ = true;
         break;
     case action::reset:
         reset_machine();
@@ -530,14 +936,16 @@ void frontend_t::trigger(const action id) {
             set_status(std::string("Load state failed: ") + error.what());
         }
         break;
-    case action::slot: {
-        slot_ = (slot_ % state_slots) + 1;
+    case action::set_slot: {
+        slot_ = std::clamp(value, 1, state_slots);
         const bool used = std::filesystem::exists(state_path(slot_));
         set_status(std::format("State slot {} ({})", slot_, used ? "saved" : "empty"));
         break;
     }
     case action::speed:
-        speed_index_ = (speed_index_ + 1) % speeds.size();
+    case action::set_speed:
+        speed_index_ = id == action::speed ? (speed_index_ + 1) % speeds.size()
+                                           : std::min(static_cast<std::size_t>(std::max(value, 0)), speeds.size() - 1);
         set_status(speed_index_ == 0 ? std::string("Normal speed")
                                      : std::format("Fast forward {}x (sound off)", speeds.at(speed_index_)));
         break;
@@ -545,14 +953,16 @@ void frontend_t::trigger(const action id) {
         muted_ = !muted_;
         set_status(muted_ ? "Sound muted" : "Sound on");
         break;
-    case action::model: {
+    case action::set_model: {
         using pref = emulator_t::model_preference;
-        // Auto -> DMG -> CGB -> Auto.
-        auto next = pref::automatic;
-        if (emulator_.preferred_model() == pref::automatic) {
+        pref next = pref::automatic;
+        if (value == 1) {
             next = pref::dmg;
-        } else if (emulator_.preferred_model() == pref::dmg) {
+        } else if (value == 2) {
             next = pref::cgb;
+        }
+        if (next == emulator_.preferred_model()) {
+            break;
         }
         emulator_.set_model_preference(next);
         if (boot_loaded_) {
@@ -565,14 +975,16 @@ void frontend_t::trigger(const action id) {
         }
         break;
     }
-    case action::screenshot:
-        save_screenshot();
-        break;
     case action::debugger:
         set_view(view_mode::debugger);
         break;
     case action::vram:
         set_view(view_mode::vram);
+        break;
+    case action::clear_breakpoints:
+        debugger_.clear_breakpoints();
+        panel_.set_status("All breakpoints cleared");
+        set_status("All breakpoints cleared");
         break;
     }
 }
@@ -661,26 +1073,52 @@ void frontend_t::handle_debug_key(const SDL_Scancode key, const SDL_Keymod mod) 
         panel_.scroll_memory(1);
         break;
     case SDL_SCANCODE_PAGEUP:
-        panel_.scroll_memory(-16);
+        panel_.scroll_memory(-memory_page_rows);
         break;
     case SDL_SCANCODE_PAGEDOWN:
-        panel_.scroll_memory(16);
+        panel_.scroll_memory(memory_page_rows);
         break;
     default:
         break;
     }
 }
 
-void frontend_t::handle_key(const SDL_KeyboardEvent& key, bool& quit) {
+void frontend_t::handle_key(const SDL_KeyboardEvent& key) {
+    const bool alt_key = key.scancode == SDL_SCANCODE_LALT || key.scancode == SDL_SCANCODE_RALT;
     if (!key.down) {
+        // Alt pressed and released on its own toggles the menu (as in most
+        // desktop applications); Alt+anything else does not.
+        if (alt_key && alt_armed_) {
+            alt_armed_ = false;
+            menu_open_ ? close_menu() : open_menu(true);
+            return;
+        }
         set_key(emulator_, key.scancode, false); // always forward releases
+        return;
+    }
+    if (alt_key) {
+        alt_armed_ = !key.repeat;
+        return;
+    }
+    alt_armed_ = false;
+    if (key.scancode == SDL_SCANCODE_F9 && !key.repeat) {
+        menu_open_ ? close_menu() : open_menu(true);
+        return;
+    }
+    if (menu_open_) {
+        // The menu has the keyboard; held arrows repeat.
+        const bool arrow = key.scancode == SDL_SCANCODE_UP || key.scancode == SDL_SCANCODE_DOWN ||
+                           key.scancode == SDL_SCANCODE_LEFT || key.scancode == SDL_SCANCODE_RIGHT;
+        if (!key.repeat || arrow) {
+            menu_key(key.scancode);
+        }
         return;
     }
     if (key.repeat) {
         return;
     }
     const bool ctrl = (key.mod & SDL_KMOD_CTRL) != 0;
-    // Toolbar shortcuts, available in every view.
+    // Menu shortcuts, available in every view.
     if (ctrl && key.scancode == SDL_SCANCODE_O) {
         trigger(action::open_rom);
         return;
@@ -702,7 +1140,7 @@ void frontend_t::handle_key(const SDL_KeyboardEvent& key, bool& quit) {
         if (view_ == view_mode::vram) {
             set_view(view_mode::vram);
         } else {
-            quit = true;
+            quit_ = true;
         }
         break;
     case SDL_SCANCODE_F1:
@@ -732,7 +1170,7 @@ void frontend_t::run_emulation() {
         // With breakpoints or the debugger panel open, the debugger drives
         // execution instruction by instruction (and records its log).
         if (view_ == view_mode::debugger || !debugger_.breakpoints().empty()) {
-            if (debugger_.run_for(70224)) {
+            if (debugger_.run_for(frame_cycles)) {
                 if (view_ != view_mode::debugger) {
                     set_view(view_mode::debugger);
                 }
@@ -748,47 +1186,124 @@ void frontend_t::run_emulation() {
 
 // --------------------------------------------------------------- drawing --
 void frontend_t::fill(const SDL_FRect& rect, const color c) const {
-    check_sdl(SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, 255) && SDL_RenderFillRect(renderer_, &rect),
+    check_sdl(SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, SDL_ALPHA_OPAQUE) && SDL_RenderFillRect(renderer_, &rect),
               "SDL render failed");
 }
 
 void frontend_t::draw_text(const float x, const float y, const std::string& text, const color c) const {
-    check_sdl(SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, 255) && SDL_RenderDebugText(renderer_, x, y, text.c_str()),
+    check_sdl(SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, SDL_ALPHA_OPAQUE) && SDL_RenderDebugText(renderer_, x, y, text.c_str()),
               "SDL text render failed");
 }
 
-void frontend_t::draw_toolbar() {
-    fill(SDL_FRect{0.0f, 0.0f, canvas_width, toolbar_height}, toolbar_bg);
-    for (const auto& button : buttons()) {
-        const bool hover = button.enabled && mouse_x_ >= button.rect.x && mouse_x_ < button.rect.x + button.rect.w &&
-                           mouse_y_ >= button.rect.y && mouse_y_ < button.rect.y + button.rect.h;
-        color bg = button_bg;
-        if (button.active) {
-            bg = button_active;
-        }
-        if (hover) {
-            bg = pressed_ == button.id ? button_pressed : button_hover;
-        }
-        fill(button.rect, bg);
-        const float label_width = static_cast<float>(button.label.size()) * glyph;
-        draw_text(button.rect.x + ((button.rect.w - label_width) / 2.0f), button.rect.y + ((button_height - glyph) / 2.0f),
-                  button.label,
-                  button.enabled ? text_normal : text_disabled);
+void frontend_t::draw_menu_bar() {
+    if (!menu_open_) {
+        draw_status_toast();
+        return;
     }
+    fill(SDL_FRect{0.0f, 0.0f, canvas_width, menu_bar_height}, toolbar_bg);
+    const auto hover = menu_hit_test(mouse_x_, mouse_y_);
+    const auto tree = menu_tree();
+    const auto bar = menu_bar_rects(tree);
+    for (std::size_t i = 0; i < tree.size(); ++i) {
+        const bool selected = !menu_path_.empty() && std::cmp_equal(menu_path_.front(), i);
+        const bool dropped = selected && menu_path_.size() >= 2;
+        color bg = button_bg;
+        if (dropped) {
+            bg = button_active;
+        } else if (selected || (hover.level == 0 && std::cmp_equal(hover.index, i))) {
+            bg = button_hover;
+        }
+        fill(bar.at(i), bg);
+        draw_text(bar.at(i).x + button_padding, bar.at(i).y + button_text_top, tree.at(i).label, text_normal);
+    }
+    const float hint_x = bar.back().x + bar.back().w + hint_gap;
+    draw_text(hint_x, button_top + button_text_top, "Arrows, Enter, Esc", text_disabled);
     // Status line: the latest message for a few seconds, then a summary.
     std::string line = status_;
-    if (std::chrono::steady_clock::now() - status_time_ > status_lifetime && rom_loaded()) {
+    if (!status_fresh() && rom_loaded()) {
         line = std::format("{} | {}{}{}{}", rom_path_.filename().string(),
                            emulator_.model() == hardware_model::cgb ? "CGB" : "DMG",
                            debugger_.paused() ? " | paused" : "",
                            speed_index_ != 0 ? std::format(" | {}x", speeds.at(speed_index_)) : "",
                            std::format(" | slot {}", slot_));
     }
-    const auto max_chars = static_cast<std::size_t>((canvas_width - 8.0f) / glyph);
-    if (line.size() > max_chars) {
-        line = line.substr(0, max_chars - 3) + "...";
+    draw_text(status_left, status_top, fit_status_line(line), text_status);
+}
+
+void frontend_t::draw_status_toast() const {
+    if (!status_fresh() || status_.empty()) {
+        return;
     }
-    draw_text(4.0f, status_top, line, text_status);
+    const float top = canvas_height - status_toast_height;
+    fill(SDL_FRect{0.0f, top, canvas_width, status_toast_height}, toolbar_bg);
+    draw_text(status_left, top + status_toast_padding, fit_status_line(status_), text_status);
+}
+
+bool frontend_t::status_fresh() const {
+    return std::chrono::steady_clock::now() - status_time_ <= status_lifetime;
+}
+
+std::string frontend_t::fit_status_line(std::string line) {
+    const auto max_chars = static_cast<std::size_t>((canvas_width - (2.0f * status_left)) / glyph);
+    if (line.size() > max_chars) {
+        constexpr std::string_view ellipsis = "...";
+        line = std::string(line.substr(0, max_chars - ellipsis.size())) + std::string(ellipsis);
+    }
+    return line;
+}
+
+void frontend_t::draw_menus() {
+    if (!menu_open_) {
+        return;
+    }
+    const auto tree = menu_tree();
+    const auto lists = menu_lists(tree);
+    for (std::size_t depth = 1; depth <= lists.size(); ++depth) {
+        const auto& list = lists.at(depth - 1);
+        const menu_node* parent = menu_node_at(tree, depth);
+        if (parent == nullptr) {
+            break;
+        }
+        fill(list.box, menu_border);
+        const SDL_FRect interior{
+            list.box.x + menu_border_width,
+            list.box.y + menu_border_width,
+            list.box.w - menu_borders,
+            list.box.h - menu_borders,
+        };
+        fill(interior, menu_bg);
+        const int selected = menu_path_.at(depth);
+        for (std::size_t i = 0; i < parent->children.size(); ++i) {
+            const auto& entry = parent->children.at(i);
+            const auto& row = list.rows.at(i);
+            if (std::cmp_equal(selected, i)) {
+                fill(row, entry.enabled ? button_hover : button_bg);
+            }
+            const float text_y = row.y + ((menu_row_height - glyph) / 2.0f);
+            const float left = list.box.x + menu_text_inset;
+            const float right = list.box.x + list.box.w - menu_text_inset;
+            const color c = entry.enabled ? text_normal : text_disabled;
+            if (entry.checked) {
+                draw_text(left, text_y, "*", text_status);
+            }
+            draw_text(left + check_column_width, text_y, entry.label, c);
+            float hint_right = right;
+            if (!entry.children.empty()) {
+                draw_text(right - glyph, text_y, ">", c);
+            }
+            // The submenu marker column is reserved whenever the list has one.
+            const bool nested = std::ranges::any_of(parent->children, [](const menu_node& n) {
+                return !n.children.empty();
+            });
+            if (nested) {
+                hint_right -= submenu_column_width;
+            }
+            if (!entry.hint.empty()) {
+                draw_text(hint_right - (static_cast<float>(entry.hint.size()) * glyph), text_y, entry.hint,
+                          text_disabled);
+            }
+        }
+    }
 }
 
 void frontend_t::update_lcd_pixels() {
@@ -802,7 +1317,8 @@ void frontend_t::update_lcd_pixels() {
                 const unsigned c = (value >> shift) & 0x1Fu;
                 return (c << 3u) | (c >> 2u);
             };
-            pixels_.at(i) = (expand(0) << 24u) | (expand(5) << 16u) | (expand(10) << 8u) | 0xFFu;
+            pixels_.at(i) = (expand(0) << rgba_red_shift) | (expand(rgb555_green_shift) << rgba_green_shift) |
+                            (expand(rgb555_blue_shift) << rgba_blue_shift) | rgba_opaque;
         }
     } else {
         constexpr std::array<std::uint32_t, 4> palette{0xFFFFFFFFu, 0xAAAAAAFFu, 0x555555FFu, 0x000000FFu};
@@ -815,14 +1331,21 @@ void frontend_t::update_lcd_pixels() {
 
 void frontend_t::draw_lcd() {
     if (!rom_loaded()) {
-        draw_text(184.0f, toolbar_height + 270.0f, "No ROM loaded", text_disabled);
-        draw_text(96.0f, toolbar_height + 290.0f, "Click Open, press Ctrl+O, or drop a ROM here", text_disabled);
+        constexpr float title_top = 270.0f;
+        constexpr float hint_top = 290.0f;
+        const auto centred = [](const std::string_view text) {
+            return std::midpoint(0.0f, canvas_width - (static_cast<float>(text.size()) * glyph));
+        };
+        constexpr std::string_view title = "No ROM loaded";
+        constexpr std::string_view hint = "Press Ctrl+O, open the menu with Alt or F9, or drop a ROM";
+        draw_text(centred(title), content_top + title_top, std::string(title), text_disabled);
+        draw_text(centred(hint), content_top + hint_top, std::string(hint), text_disabled);
         return;
     }
     update_lcd_pixels();
     check_sdl(SDL_UpdateTexture(lcd_, nullptr, pixels_.data(), static_cast<int>(ppu_t::width * sizeof(std::uint32_t))),
               "SDL texture update failed");
-    const SDL_FRect target{0.0f, toolbar_height, canvas_width, content_height};
+    const SDL_FRect target{0.0f, content_top, canvas_width, content_height};
     check_sdl(SDL_RenderTexture(renderer_, lcd_, nullptr, &target), "SDL render failed");
 }
 
@@ -833,13 +1356,13 @@ void frontend_t::draw_debugger() {
         if (line.empty()) {
             continue;
         }
-        const float y = toolbar_height + (static_cast<float>(row) * glyph);
-        color c{210, 210, 210};
+        const float y = content_top + (static_cast<float>(row) * glyph);
+        color c = panel_text;
         if (std::cmp_equal(row, panel.highlight_row)) {
-            fill(SDL_FRect{0.0f, y, canvas_width, glyph}, color{30, 60, 40});
-            c = color{140, 255, 140};
+            fill(SDL_FRect{0.0f, y, canvas_width, glyph}, panel_highlight_bg);
+            c = panel_highlight_text;
         } else if (row == 0) {
-            c = color{160, 220, 255};
+            c = panel_title_text;
         }
         draw_text(0.0f, y, line, c);
     }
@@ -849,20 +1372,21 @@ void frontend_t::draw_vram() {
     // Tile data as raw colour numbers 0-3 (white..black), independent of the
     // palettes, so the stored graphics are visible as they are.
     constexpr std::array<std::uint32_t, 4> shades{0xFFFFFFFFu, 0xAAAAAAFFu, 0x555555FFu, 0x000000FFu};
-    std::vector<std::uint32_t> image(static_cast<std::size_t>(vram_texture_width) * vram_bank_height, 0x202228FFu);
+    std::vector<std::uint32_t> image(static_cast<std::size_t>(vram_texture_width) * vram_bank_height, vram_background);
     const unsigned banks = emulator_.model() == hardware_model::cgb ? 2u : 1u;
     const auto& bus = emulator_.bus();
     for (unsigned bank = 0; bank < banks; ++bank) {
-        const int origin_x = static_cast<int>(bank) * (vram_bank_width + 8);
-        for (int tile = 0; tile < 384; ++tile) {
-            const int tile_x = origin_x + ((tile % vram_tiles_per_row) * 8);
-            const int tile_y = (tile / vram_tiles_per_row) * 8;
-            for (int row = 0; row < 8; ++row) {
-                const auto offset = static_cast<std::uint16_t>((tile * 16) + (row * 2));
+        const int origin_x = static_cast<int>(bank) * (vram_bank_width + vram_bank_gap);
+        for (int tile = 0; tile < vram_tiles; ++tile) {
+            const int tile_x = origin_x + ((tile % vram_tiles_per_row) * tile_px);
+            const int tile_y = (tile / vram_tiles_per_row) * tile_px;
+            for (int row = 0; row < tile_px; ++row) {
+                const auto offset = static_cast<std::uint16_t>((tile * static_cast<int>(tiles::bytes)) +
+                                                               (row * static_cast<int>(tiles::bytes_per_row)));
                 const unsigned low = bus.vram_byte(bank, offset);
                 const unsigned high = bus.vram_byte(bank, static_cast<std::uint16_t>(offset + 1));
-                for (int column = 0; column < 8; ++column) {
-                    const unsigned bit = 7u - static_cast<unsigned>(column);
+                for (int column = 0; column < tile_px; ++column) {
+                    const unsigned bit = (tiles::size_px - 1u) - static_cast<unsigned>(column); // pixel 0 is bit 7
                     const unsigned value = ((low >> bit) & 1u) | (((high >> bit) & 1u) << 1u);
                     image.at((static_cast<std::size_t>(tile_y + row) * vram_texture_width) +
                              static_cast<std::size_t>(tile_x + column)) = shades.at(value);
@@ -876,28 +1400,30 @@ void frontend_t::draw_vram() {
     // A DMG has one VRAM bank: show only that part of the texture.
     const int source_width = banks == 2 ? vram_texture_width : vram_bank_width;
     const SDL_FRect source{0.0f, 0.0f, static_cast<float>(source_width), static_cast<float>(vram_bank_height)};
-    const float width = static_cast<float>(source_width) * 2.0f;
+    const float width = static_cast<float>(source_width) * vram_scale;
     const float x = (canvas_width - width) / 2.0f;
-    const SDL_FRect target{x, toolbar_height + 24.0f, width, static_cast<float>(vram_bank_height) * 2.0f};
+    const float image_height = static_cast<float>(vram_bank_height) * vram_scale;
+    const SDL_FRect target{x, content_top + vram_image_top, width, image_height};
     check_sdl(SDL_RenderTexture(renderer_, vram_texture_, &source, &target), "SDL render failed");
-    const float text_x = std::min(x, 56.0f); // the info lines are wider than one bank
-    draw_text(x, toolbar_height + 8.0f, "VRAM tiles $8000-$97FF (bank 0)", text_status);
+    const float text_x = std::min(x, vram_info_max_left);
+    draw_text(x, content_top + vram_title_top, "VRAM tiles $8000-$97FF (bank 0)", text_status);
     if (banks == 2) {
-        draw_text(x + ((vram_bank_width + 8) * 2.0f), toolbar_height + 8.0f, "bank 1", text_status);
+        draw_text(x + (static_cast<float>(vram_bank_width + vram_bank_gap) * vram_scale), content_top + vram_title_top,
+                  "bank 1", text_status);
     }
     const auto& state = debugger_.state();
-    draw_text(text_x, toolbar_height + 24.0f + (vram_bank_height * 2.0f) + 12.0f,
+    draw_text(text_x, content_top + vram_image_top + image_height + vram_registers_gap,
               std::format("LCDC={} STAT={} LY={} SCX={} SCY={} WX={} WY={} BGP={}", hex2(state.lcdc),
-                          hex2(state.stat), hex2(state.ly), hex2(bus.read_unrestricted(0xFF43)),
-                          hex2(bus.read_unrestricted(0xFF42)), hex2(bus.read_unrestricted(0xFF4B)),
-                          hex2(bus.read_unrestricted(0xFF4A)), hex2(bus.read_unrestricted(0xFF47))),
+                          hex2(state.stat), hex2(state.ly), hex2(bus.read_unrestricted(io::scx)),
+                          hex2(bus.read_unrestricted(io::scy)), hex2(bus.read_unrestricted(io::wx)),
+                          hex2(bus.read_unrestricted(io::wy)), hex2(bus.read_unrestricted(io::bgp))),
               text_normal);
-    draw_text(text_x, toolbar_height + 24.0f + (vram_bank_height * 2.0f) + 28.0f,
+    draw_text(text_x, content_top + vram_image_top + image_height + vram_note_gap,
               "Shown as raw colour numbers (palettes not applied). Esc closes.", text_disabled);
 }
 
 void frontend_t::draw() {
-    check_sdl(SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255) && SDL_RenderClear(renderer_), "SDL render failed");
+    check_sdl(SDL_SetRenderDrawColor(renderer_, 0, 0, 0, SDL_ALPHA_OPAQUE) && SDL_RenderClear(renderer_), "SDL render failed");
     switch (view_) {
     case view_mode::game:
         draw_lcd();
@@ -909,7 +1435,8 @@ void frontend_t::draw() {
         draw_vram();
         break;
     }
-    draw_toolbar();
+    draw_menu_bar();
+    draw_menus();
     SDL_RenderPresent(renderer_);
 }
 
@@ -947,9 +1474,8 @@ frontend_result_t frontend_t::run() {
     using frame_clock = std::chrono::steady_clock;
     constexpr auto frame_period = std::chrono::microseconds(16'742);
     auto next_frame = frame_clock::now();
-    bool quit = false;
     SDL_Event event{};
-    while (!quit && emulator_.running()) {
+    while (!quit_ && emulator_.running()) {
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_MOUSE_MOTION || event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
                 event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
@@ -957,15 +1483,21 @@ frontend_result_t frontend_t::run() {
             }
             switch (event.type) {
             case SDL_EVENT_QUIT:
-                quit = true;
+                quit_ = true;
                 break;
             case SDL_EVENT_KEY_DOWN:
             case SDL_EVENT_KEY_UP:
-                handle_key(event.key, quit);
+                handle_key(event.key);
+                break;
+            case SDL_EVENT_WINDOW_FOCUS_LOST:
+                alt_armed_ = false; // e.g. Alt+Tab: the release goes elsewhere
                 break;
             case SDL_EVENT_MOUSE_MOTION:
                 mouse_x_ = event.motion.x;
                 mouse_y_ = event.motion.y;
+                if (menu_open_) {
+                    menu_hover(menu_hit_test(mouse_x_, mouse_y_));
+                }
                 break;
             case SDL_EVENT_WINDOW_MOUSE_LEAVE:
                 mouse_x_ = mouse_y_ = -1.0f;
@@ -977,22 +1509,8 @@ frontend_result_t frontend_t::run() {
                 }
                 mouse_x_ = event.button.x;
                 mouse_y_ = event.button.y;
-                std::optional<action> hit;
-                for (const auto& button : buttons()) {
-                    if (button.enabled && mouse_x_ >= button.rect.x && mouse_x_ < button.rect.x + button.rect.w &&
-                        mouse_y_ >= button.rect.y && mouse_y_ < button.rect.y + button.rect.h) {
-                        hit = button.id;
-                    }
-                }
-                if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
-                    pressed_ = hit;
-                } else {
-                    // A click: press and release on the same button.
-                    if (hit && pressed_ == hit) {
-                        trigger(*hit);
-                    }
-                    pressed_.reset();
-                }
+                alt_armed_ = false;
+                menu_mouse(event.button);
                 break;
             }
             case SDL_EVENT_DROP_FILE:
@@ -1000,7 +1518,7 @@ frontend_result_t frontend_t::run() {
                     const std::filesystem::path dropped(event.drop.data);
                     const auto size = std::filesystem::is_regular_file(dropped) ? std::filesystem::file_size(dropped) : 0;
                     // 256- and 2304-byte files are boot ROMs; anything else is a cartridge.
-                    if (size == 0x100 || size == 0x900) {
+                    if (size == memory_map::boot_rom_dmg_size || size == memory_map::boot_rom_cgb_size) {
                         load_boot_rom(dropped);
                     } else {
                         load_rom(dropped);

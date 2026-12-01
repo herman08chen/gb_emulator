@@ -78,9 +78,11 @@ struct frontend_options_t {
     bool boot_rom_loaded{};
 };
 
-// The windowed frontend: the LCD, a toolbar (open ROM, boot ROM, reset,
-// pause/step, save/load state with four slots, fast forward, mute, console
-// model, screenshot, debugger panel, VRAM viewer) and keyboard input.
+// The windowed frontend: the LCD, a layered menu bar that stays completely
+// hidden until Alt (on its own) or F9 opens it
+// (File: open ROM, boot ROM, screenshot, quit; Emulation: pause, reset,
+// speed, console model, mute; State: save/load with four slots; Debug:
+// debugger panel, VRAM viewer, step, clear breakpoints) and keyboard input.
 [[nodiscard]] frontend_result_t run_sdl_frontend(emulator_t& emulator, frontend_options_t options);
 } // namespace gb
 
