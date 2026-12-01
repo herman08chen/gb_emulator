@@ -16,8 +16,10 @@ hardware-behavior testing.
 ### Requirements
 
 - CMake 3.20 or newer.
-- A C++26-capable C and C++ compiler. GCC 15 is the toolchain used for
-  project validation; other compilers are welcome but may need adjustments.
+- A C++26-capable C and C++ compiler. GCC 15 or newer is supported, and the
+  project is developed with GCC 16; other compilers are welcome but may need
+  adjustments. If your default `c++` rejects `-std=c++26`, pass a newer
+  compiler explicitly (see below).
 - Git and network access to fetch SDL3, unless using an installed SDL3 package.
 - Python 3 for the test runner; network access to fetch optional ROM test assets.
 
@@ -160,5 +162,6 @@ suite is not a guarantee of compatibility with every commercial game.
 The desktop frontend uses SDL3, pinned in CMake. Test assets remain separate
 from the application and are downloaded only when requested.
 
-There is currently no `LICENSE` file in this repository. Contact the project
-maintainer before redistributing or reusing the code.
+This project is released under the MIT License; see [`LICENSE`](LICENSE).
+The license covers this repository's code only. Test ROMs and boot ROMs are
+not part of the repository and keep their own licenses and copyrights.
