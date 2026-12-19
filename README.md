@@ -16,10 +16,11 @@ hardware-behavior testing.
 ### Requirements
 
 - CMake 3.20 or newer.
-- A C++26-capable C and C++ compiler. GCC 15 or newer is supported, and the
+- A C++26-capable C and C++ compiler. GCC 14 or newer is supported, and the
   project is developed with GCC 16; other compilers are welcome but may need
-  adjustments. If your default `c++` rejects `-std=c++26`, pass a newer
-  compiler explicitly (see below).
+  adjustments. CMake checks the compiler when configuring and stops with a
+  message if it is too old; in that case pass a newer compiler explicitly
+  (see below).
 - Git and network access to fetch SDL3, unless using an installed SDL3 package.
 - Python 3 for the test runner; network access to fetch optional ROM test assets.
 
@@ -32,14 +33,14 @@ FetchContent. CMake can instead use an installed SDL3 package with
 From the repository root:
 
 ```bash
-cmake -S . -B build \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DGB_ENABLE_CLANG_TIDY=OFF
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ```
 
 To select a specific compiler, pass `-DCMAKE_C_COMPILER=...` and
-`-DCMAKE_CXX_COMPILER=...` during the first configure.
+`-DCMAKE_CXX_COMPILER=...` during the first configure (for example
+`-DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14`). To run clang-tidy
+during compilation, add `-DGB_ENABLE_CLANG_TIDY=ON`.
 
 For a development build, use `-DCMAKE_BUILD_TYPE=Debug`. Release builds enable
 supported optimizations, including LTO when available. CPU-specific native

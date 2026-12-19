@@ -1163,7 +1163,7 @@ int run() {
 }
 } // namespace cpu
 
-namespace phase3 {
+namespace hardware {
 namespace {
 using gb::cpu_t;
 using gb::memory_bus_t;
@@ -1499,7 +1499,7 @@ int run() {
 
     return 0;
 }
-} // namespace phase3
+} // namespace hardware
 
 namespace emulator {
 namespace {
@@ -1841,8 +1841,8 @@ int run(const int argc, char** argv) {
     if (suite == "cpu") {
         return cpu::run();
     }
-    if (suite == "phase3") {
-        return phase3::run();
+    if (suite == "hardware") {
+        return hardware::run();
     }
     if (suite == "emulator") {
         return emulator::run();

@@ -2,8 +2,31 @@
 cmake_minimum_required(VERSION 3.20)
 project(gb_emulator)
 
-# C++26 is required. GCC 15 is the toolchain used for project validation, but
-# other compilers are not intentionally excluded.
+# C++26 is required. GCC 14 or newer is known to work (the project is developed
+# with GCC 16); other compilers are not intentionally excluded.
+#
+# Probe the compiler up front so an unsupported one fails here with a clear
+# message instead of at every compile step.
+include(CheckCXXSourceCompiles)
+if(MSVC)
+    set(CMAKE_REQUIRED_FLAGS "/std:c++latest")
+else()
+    set(CMAKE_REQUIRED_FLAGS "-std=c++26")
+endif()
+check_cxx_source_compiles([[
+#include <print>
+int main() { std::println("{}", 26); }
+]] GB_COMPILER_SUPPORTS_CXX26)
+unset(CMAKE_REQUIRED_FLAGS)
+if(NOT GB_COMPILER_SUPPORTS_CXX26)
+    message(FATAL_ERROR
+        "${CMAKE_CXX_COMPILER} (${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}) "
+        "cannot compile C++26 code using <print>. Use GCC 14 or newer, e.g.:\n"
+        "  cmake -S . -B build -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14\n"
+        "Delete the build directory first: CMake only picks up a compiler change on "
+        "a fresh configure.")
+endif()
+
 if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.30")
     set(CMAKE_CXX_STANDARD 26)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,7 +45,7 @@ function(gb_add_cxx26 target)
 endfunction()
 
 option(GB_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
-option(GB_ENABLE_CLANG_TIDY "Run clang-tidy while compiling when available" ON)
+option(GB_ENABLE_CLANG_TIDY "Run clang-tidy while compiling when available" OFF)
 option(GB_USE_SYSTEM_SDL "Use an installed SDL3 package instead of FetchContent" OFF)
 option(GB_ENABLE_STRICT_WARNINGS "Enable additional compiler diagnostics" ON)
 option(GB_ENABLE_LTO "Enable LTO/IPO for Release builds when supported" ON)
@@ -221,7 +244,7 @@ if(BUILD_TESTING)
     gb_add_unit_test(gb_core_tests tests/core_tests.cpp)
     target_compile_definitions(gb_core_tests PRIVATE GB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME gb_cpu_tests COMMAND gb_core_tests cpu)
-    add_test(NAME gb_phase3_tests COMMAND gb_core_tests phase3)
+    add_test(NAME gb_hardware_tests COMMAND gb_core_tests hardware)
     add_test(NAME gb_emulator_tests COMMAND gb_core_tests emulator)
     add_test(NAME gb_save_state_tests COMMAND gb_core_tests save_state)
 

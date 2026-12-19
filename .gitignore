@@ -1,12 +1,5 @@
-# Game Boy emulator .gitignore
-# Goal: keep the repository reproducible on a fresh clone (source, build config,
-# required docs, required test inputs/config, and tracked test-suite assets)
-# while excluding generated, temporary, IDE-local, machine-specific, and
-# regenerable files.
-#
-# NOTE: .gitignore does not untrack files already committed. See `git status`
-# and the project cleanup report for tracked files that may be candidates for
-# `git rm --cached` (only when confirmed unnecessary in version control).
+# Keep source, build configuration, docs and test inputs tracked; ignore
+# generated, temporary, IDE-local and machine-specific files.
 
 # ------------------------------------------------------------------------------
 # CMake / C++ build outputs (use out-of-source builds, e.g. cmake-build-debug/)
@@ -127,10 +120,9 @@ test-roms/
 *.ss*
 
 # ------------------------------------------------------------------------------
-# IDEs, editors, and local AI/tool state (machine/user specific)
+# IDEs, editors and local tool state
 # ------------------------------------------------------------------------------
 .ai/
-# Local AI-agent skills/tooling notes (not part of the project)
 skills/
 # Editor/merge backups and temporary copies
 *.orig
